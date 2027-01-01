@@ -42,5 +42,9 @@ int lteFind(const uint32_t *samples, float offsetHz, float errorHz, float within
 
 // As lteFind, but asks stop() between the steps (each root, each search shift). When it returns
 // true the search ends early and the cells found so far are returned.
+//
+// eager is the scanner's way: looser limits, which catch three times as many weak cells (at -6 dB)
+// but give a false one in about 400 looks, so the caller must see a cell twice, in step; and no
+// broadcast, which is still in software floats and slow on the ESP32-C3.
 int lteFindPolled(const uint32_t *samples, float offsetHz, float errorHz, float withinHz, LteCell found[3],
-                  bool (*stop)(void *), void *context);
+                  bool (*stop)(void *), void *context, bool eager);

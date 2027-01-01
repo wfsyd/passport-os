@@ -110,9 +110,11 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
   block's figure; `busy=na` or `-` when the block is too weak to tell.
 - Saved log: see below. `saved N` on both pages is the number of valid records in the ring.
 - Cells: for each listed centre (block middles, the licence-list kHz values, and Sydney's 1835.3 and
-  1845.3 MHz), 12 snapshots spread over the 5 ms sync period. Each candidate carrier within 5.5 MHz
-  of the tuned frequency is searched. A cell is shown after two hits with the same ID on the same
-  centre.
+  1845.3 MHz), 40 snapshots spread over the 5 ms sync period. Each candidate carrier within 5.5 MHz
+  of the tuned frequency is searched, with looser limits than tower-compare's (see `lte.h`). A cell
+  is shown after two hits with the same ID on the same centre whose sync pairs are a whole number
+  of 5 ms periods apart, which is what keeps the looser limits' false hits out.
+- Strength is measured again every 30 s, between centres.
 - Crystal: starts at -27 ppm (the hint); the median of the residual over the last 16 confirmed cells
   is used. The search is +-8 kHz. After two rounds with nothing confirmed, alternate rounds search
   +-45 kHz.
@@ -190,8 +192,8 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 - Levels were 1 to 10 dB above noise, so the busy figure stayed unknown throughout.
 - One 4G cell was confirmed (ID 71 at 2659.8 MHz), in two of the scans. The last scan confirmed none.
   The PC decoder found five in earlier captures from the same badge, from far more snapshots.
-- Decoding takes about 1.5 s per snapshot and carrier, so one round takes 4 to 7 minutes.
-- Key `l` can answer a minute late, because it waits for the running pass.
+- Those scans decoded in software floats: 1.5 s per snapshot and carrier, 4 to 7 minutes a round.
+  The decoder is integer since; its speed on the badge is on the `TIMING` lines.
 
 ## Risks to check on the device
 

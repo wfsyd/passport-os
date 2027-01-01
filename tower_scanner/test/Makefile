@@ -35,6 +35,10 @@ lte_test: $(REF)/lte_test.cpp $(LTE)/lte.cpp $(LTE)/lte.h $(LTE)/lte_tables.h
 network_cells: network_cells.cpp $(LTE)/lte.cpp $(LTE)/lte.h $(LTE)/lte_tables.h
 	$(CXX) $(CXXFLAGS) -I$(LTE) network_cells.cpp $(LTE)/lte.cpp -o $@
 
+# The looser limits the scanner uses.
+eager_test: eager_test.cpp $(LTE)/lte.cpp $(LTE)/lte.h $(LTE)/lte_tables.h
+	$(CXX) $(CXXFLAGS) -I$(LTE) eager_test.cpp $(LTE)/lte.cpp -o $@
+
 # 3. The same dump from the reference (original tables, built at start-up) and the scanner build.
 dump_ref: compare_dump.cpp $(REF)/lte.cpp $(REF)/lte.h
 	$(CXX) $(CXXFLAGS) -I$(REF) compare_dump.cpp $(REF)/lte.cpp -o $@
@@ -42,9 +46,10 @@ dump_ref: compare_dump.cpp $(REF)/lte.cpp $(REF)/lte.h
 dump_new: compare_dump.cpp $(LTE)/lte.cpp $(LTE)/lte.h $(LTE)/lte_tables.h
 	$(CXX) $(CXXFLAGS) -I$(LTE) compare_dump.cpp $(LTE)/lte.cpp -o $@
 
-test: lte_test network_cells dump_ref dump_new towerlog_test towerlog_gen busy_test
+test: lte_test network_cells eager_test dump_ref dump_new towerlog_test towerlog_gen busy_test
 	./lte_test
 	./network_cells
+	./eager_test
 	./dump_ref > ref.txt
 	./dump_new > new.txt
 	python3 compare_outputs.py ref.txt new.txt
@@ -53,5 +58,5 @@ test: lte_test network_cells dump_ref dump_new towerlog_test towerlog_gen busy_t
 	python3 tower_log_roundtrip.py ./towerlog_gen .
 
 clean:
-	rm -f lte_test network_cells dump_ref dump_new ref.txt new.txt towerlog_test towerlog_gen busy_test spectrum.o \
+	rm -f lte_test network_cells eager_test dump_ref dump_new ref.txt new.txt towerlog_test towerlog_gen busy_test spectrum.o \
 	  ring.bin expected.txt out.csv

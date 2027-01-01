@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checks that two dumps from compare_dump agree: same lines, numbers within a relative 1e-3
-(the scanner's tables are rounded to float, the reference builds them at start-up)."""
+"""Checks that two dumps from compare_dump agree: same lines, numbers within a relative 1e-2
+(the scanner works in integers, the reference in floats)."""
 import re
 import sys
 
@@ -24,7 +24,7 @@ def main(a, b):
         for p, q in zip(nx, ny):
             err = abs(p - q) / max(1.0, abs(p), abs(q))
             worst = max(worst, err)
-            if err > 1e-3:
+            if err > 1e-2:
                 print(f"line {i}: {p} vs {q}\n  {x}\n  {y}")
                 return 1
     print(f"{len(la)} lines agree, worst relative difference {worst:.2e}")

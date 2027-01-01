@@ -36,8 +36,9 @@ const uint32_t UNIX_2026 = 1767225600;        // 2026-01-01T00:00:00Z: earlier m
 const int64_t DUMP_DEADLINE_US = 60LL * 1000000LL;
 const float SPAN_MHZ = 7.5f;                  // half the 16 MHz span, with the ends left out
 const float CANDIDATE_MHZ = 5.5f;             // only carriers this close to the tuned frequency
-const int PASS_SNAPS = 12;                    // snapshots per centre, spread over the 5 ms sync period
-const int PASS_CENTRES = 3;                   // centres per cell pass, between strength sweeps
+const int PASS_SNAPS = 40;                    // snapshots per centre, spread over the 5 ms sync period
+const int64_t STRENGTH_EVERY_US = 30LL * 1000000LL;   // strength sweeps, between centres
+const float SYNC_US = 5000, SYNC_SLACK_US = 6;        // every cell sends its sync pair every 5 ms
 const int64_t IDLE_US = 3600LL * 1000000LL;   // back to passport-os after 60 minutes with no key
 const int64_t EXPIRE_US = 900LL * 1000000LL;  // a cell not heard for 15 minutes is dropped
 const int MAX_CENTRES = 64;
@@ -45,7 +46,7 @@ const int MAX_BLOCKS = SCAN_MAX_BLOCKS;
 const int MAX_PPM = 16;
 
 struct centre_t { uint32_t khz; int carrier; };
-struct cell_t { int carrier; uint32_t khz; int id; float snr, peak; int hits; int64_t last_us, logged_us; };
+struct cell_t { int carrier; uint32_t khz; int id; float snr, peak; int hits; int64_t last_us, logged_us, sync_us; };
 
 int city = 1;                                 // PLACES[1] is Syd/Melb, as the app starts there
 centre_t centres[MAX_CENTRES];
@@ -72,6 +73,7 @@ int rounds_quiet;
 bool confirmed_round;
 int cursor;
 bool need_strength;
+int64_t swept_us;
 unsigned gain;
 volatile button_t pending = BUTTON_NONE;
 int64_t last_input_us;
@@ -91,7 +93,11 @@ const char *carrier_name(int c) { return CARRIER_NAMES[c]; }
 // letter c moves to the next city's licence list, which only the PC needs.
 bool poll_inputs() {
   if (pending != BUTTON_NONE) return true;
-  vTaskDelay(1);                              // yield, so the idle task (and its watchdog) runs
+  static int64_t yielded;
+  if (now_us() - yielded > 200000) {          // yield, so the idle task (and its watchdog) runs
+    vTaskDelay(1);
+    yielded = now_us();
+  }
   button_t b = buttons_poll();
   if (b != BUTTON_NONE) console_logf("KEY %d pressed, %d mV", (int)b, buttons_read_mv());
   if (b == BUTTON_NONE) {
@@ -281,6 +287,7 @@ bool measure_noise() {
 bool strength_sweep() {
   set_progress("strength: noise");
   if (!measure_noise()) return false;
+  swept_us = now_us();
   const Place &p = PLACES[city];
   // Every block is logged, at most every LOG_EVERY_US: 12 blocks fill the ring in about 12 hours.
   bool log = strength_logged_us < 0 || now_us() - strength_logged_us >= LOG_EVERY_US;
@@ -346,9 +353,27 @@ void log_cell(cell_t &e, int64_t when) {
   e.logged_us = when;
 }
 
+// Whether two sync pairs are a whole number of 5 ms periods apart, as one cell's always are. The
+// crystal also runs the clock, so its error is taken out; what is left of it widens the limit.
+bool in_step(int64_t a_us, int64_t b_us) {
+  double apart = (double)(b_us - a_us), period = SYNC_US * (1 - (double)ppm * 1e-6);
+  double off = fabs(apart - period * round(apart / period));
+  return off <= SYNC_SLACK_US + fabs(apart) * (nppm ? 3e-6 : 40e-6);
+}
+
 void record(const centre_t &c, const LteCell &f, int64_t when) {
-  if (!alias_wins(c.khz, f.id, f.dbfs)) return;
+  const int64_t sync = when + (int64_t)lroundf(f.at);
   int hit = -1;
+  for (int i = 0; i < ncells; i++)
+    if (cells[i].khz == c.khz && cells[i].id == f.id) hit = i;
+  if (hit >= 0 && !in_step(cells[hit].sync_us, sync)) {
+    // One of the two is false. A confirmed cell stands; a single hit gives way to the newer one.
+    if (cells[hit].hits >= 2) return;
+    remove_cell(hit);
+    hit = -1;
+  }
+  if (!alias_wins(c.khz, f.id, f.dbfs)) return;
+  hit = -1;                                   // alias_wins may have moved the cells
   for (int i = 0; i < ncells; i++)
     if (cells[i].khz == c.khz && cells[i].id == f.id) hit = i;
   if (hit < 0) {
@@ -362,13 +387,14 @@ void record(const centre_t &c, const LteCell &f, int64_t when) {
       remove_cell(victim);
     }
     hit = ncells++;
-    cells[hit] = {c.carrier, c.khz, f.id, f.snr, f.dbfs, 0, when, 0};
+    cells[hit] = {c.carrier, c.khz, f.id, f.snr, f.dbfs, 0, when, 0, sync};
   }
   cell_t &e = cells[hit];
   e.hits++;
   e.snr = f.snr;
   e.peak = std::max(e.peak, f.dbfs);
   e.last_us = when;
+  e.sync_us = sync;
   if (e.hits == 2) {
     confirmed_round = true;
     log_cell(e, when);
@@ -418,7 +444,7 @@ bool cell_pass(const centre_t &c) {
       float offsetHz = ((float)cc.khz - (float)T * 1000.0f) * 1000.0f;
       float errorHz = ppm * 1e-6f * cc.khz * 1000.0f;
       int64_t t0 = now_us();
-      int n = lteFindPolled(smp, offsetHz, errorHz, (float)within, found, stop_cb, nullptr);
+      int n = lteFindPolled(smp, offsetHz, errorHz, (float)within, found, stop_cb, nullptr, true);
       findUs += now_us() - t0;
       for (int i = 0; i < n; i++) record(cc, found[i], at);
       if (pending != BUTTON_NONE) return false;
@@ -520,23 +546,18 @@ void scan_run(void) {
       ui_redraw();
       continue;
     }
-    // Between strength sweeps, a few centres. A full pass over them is a round.
-    bool aborted = false;
-    for (int k = 0; k < PASS_CENTRES && !aborted && ncentres > 0; k++) {
+    // One centre at a time; a full pass over them is a round. A key ends it early, and is then
+    // handled at the top of the loop.
+    if (ncentres > 0) {
       set_progress("cells %d/%d %.1f MHz", cursor + 1, ncentres, centres[cursor].khz / 1000.0f);
-      if (!cell_pass(centres[cursor])) {
-        aborted = true;
-        break;
-      }
+      if (!cell_pass(centres[cursor])) continue;
       ui_redraw();
       if (++cursor == ncentres) {
         cursor = 0;
         end_round();
-        need_strength = true;
-        break;
       }
     }
-    if (!aborted) need_strength = true;
+    if (now_us() - swept_us >= STRENGTH_EVERY_US) need_strength = true;
   }
 }
 

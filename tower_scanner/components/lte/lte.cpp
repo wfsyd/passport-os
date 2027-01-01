@@ -1,9 +1,12 @@
-// Derived from tower-compare (GPL-3.0), firmware/src/lte.cpp. Same algorithm and results; the
-// changes are for the scanner's memory map (see the README):
+// Derived from tower-compare (GPL-3.0), firmware/src/lte.cpp. The same search, limits and results,
+// rewritten for the scanner:
+//  - Everything up to a likely cell, and the sums after it, is integer: the ESP32-C3 has no
+//    floating-point unit, and in software floats one look took 1.5 s. Samples are kept with 8
+//    fraction bits, tables are Q31, and a product keeps its top 32 bits (one mulh instruction).
 //  - x, spectrum, work and the energy table (56 KB) live in the scratch bank 0x3fca0000, which the
 //    capture engine owns between snapshots. Their contents are lost at every capture.
-//  - twiddles, the bit-reversal table and the PSS replica spectrum (bins -BAND..BAND) are const
-//    tables in flash (lte_tables.h, from scripts/gen_lte_tables.py), not RAM.
+//  - twiddles, the bit-reversal table and the PSS replicas are const tables (lte_tables.h, from
+//    scripts/gen_lte_tables.py). The twiddles are copied to RAM if there is room.
 //  - lteFindPolled() asks the caller between steps, so buttons are read during a long search.
 #include "lte.h"
 #include <algorithm>
@@ -18,7 +21,8 @@ static constexpr float FS = 2e6f, SPACING = 15e3f, BIN = FS / N;
 static constexpr int SYMBOL = 133;                            // 66.7 us
 static const float SSS_BEFORE = (2048 + 144) / 30.72f * 2; // the symbol before, with its prefix
 static constexpr int BAND = (int)(32.5f * SPACING / BIN);     // bins either side of the centre
-static const float PSS_MIN = 0.16f, SSS_MIN = 0.18f;      // set in test/lte_test.cpp
+static const float PSS_MIN = 0.16f, SSS_MIN = 0.18f;      // set in test/reference/lte_test.cpp
+static const float PSS_EAGER = 0.13f, SSS_EAGER = 0.15f;  // see lteFindPolled
 static constexpr float TWO_PI = 2 * (float)M_PI;
 static_assert(BAND == LTE_TABLE_BAND, "regenerate lte_tables.h");
 
@@ -27,48 +31,72 @@ static inline Cf mul(Cf a, Cf b) { return {a.re * b.re - a.im * b.im, a.re * b.i
 static inline Cf mulConj(Cf a, Cf b) { return {a.re * b.re + a.im * b.im, a.im * b.re - a.re * b.im}; }
 static inline float power(Cf a) { return a.re * a.re + a.im * a.im; }
 static inline Cf unit(float angle) { return {cosf(angle), sinf(angle)}; }
-static inline Cf twiddle(int i) { return {LTE_TWIDDLE[i][0], LTE_TWIDDLE[i][1]}; }
+
+struct Ci { int32_t re, im; };
+static inline int32_t mulh(int32_t a, int32_t b) { return (int32_t)((int64_t)a * b >> 32); }   // a * b(Q31) / 2
+static inline Ci halfMul(Ci a, Ci b) { return {mulh(a.re, b.re) - mulh(a.im, b.im), mulh(a.re, b.im) + mulh(a.im, b.re)}; }
+static inline Ci halfMulConj(Ci a, Ci b) { return {mulh(a.re, b.re) + mulh(a.im, b.im), mulh(a.im, b.re) - mulh(a.re, b.im)}; }
+static const Ci *twiddles = (const Ci *)LTE_TWIDDLE;      // half a turn in 1024 steps
+static inline Ci turned(uint32_t step) {                  // exp(j 2 pi step / 2048)
+  Ci t = twiddles[step & (N / 2 - 1)];
+  return step & (N / 2) ? Ci{-t.re, -t.im} : t;
+}
+static inline Ci oscillator(uint32_t phase) { return turned((phase + (1u << 20)) >> 21); }     // phase: 2^32 is a turn
+static uint32_t cycles(float turnsPerStep) { return (uint32_t)(int64_t)(turnsPerStep * 4294967296.0f); }
+static const float ONE = 256;                             // a sample's fixed-point scale
 
 #ifdef ESP_PLATFORM
 // The capture bank's lower half. Nothing else may live here (receiver.c reserves it).
 #define LTE_SCRATCH_ADDR ((uint8_t *)0x3fca0000)
 #endif
 
-static Cf *x, *spectrum, *work;                           // scratch
-static float *energy;                                     // scratch, N + 1 entries
-static float taps[TAPS];
+static Ci *x, *spectrum, *work;                           // scratch
+static uint32_t *energy;                                  // scratch: of the symbol from each sample on
+static int16_t taps[TAPS];                                // Q15
 static Cf pss[3][62];                                     // by subcarrier
-static int8_t sssM[31], sssC[31], sssZ[31];               // the ±1 sequences behind the SSS
+static int8_t sssM[62], sssC[93], sssZ[62];               // the ±1 sequences behind the SSS, repeated
 
-static int carrier(int n) { return n < 31 ? n - 31 : n - 30; }   // skips the centre
 
 // Natural order in, bit-reversed out; and back. Neither scales.
-static void forward(Cf *d) {
+static void forward(Ci *d) {
   for (int half = N / 2, step = 1; half; half /= 2, step *= 2)
-    for (int g = 0; g < N; g += 2 * half)
+    for (int g = 0; g < N; g += 2 * half) {
+      Ci *p = d + g, *q = p + half;
       for (int i = 0; i < half; i++) {
-        Cf a = d[g + i], b = d[g + i + half];
-        d[g + i] = {a.re + b.re, a.im + b.im};
-        d[g + i + half] = mulConj({a.re - b.re, a.im - b.im}, twiddle(i * step));
+        Ci a = p[i], b = q[i], t = halfMulConj({a.re - b.re, a.im - b.im}, twiddles[i * step]);
+        p[i] = {a.re + b.re, a.im + b.im};
+        q[i] = {t.re * 2, t.im * 2};
       }
+    }
 }
-static void inverse(Cf *d) {
+static void inverse(Ci *d) {
   for (int half = 1, step = N / 2; half < N; half *= 2, step /= 2)
-    for (int g = 0; g < N; g += 2 * half)
+    for (int g = 0; g < N; g += 2 * half) {
+      Ci *p = d + g, *q = p + half;
       for (int i = 0; i < half; i++) {
-        Cf a = d[g + i], b = mul(d[g + i + half], twiddle(i * step));
-        d[g + i] = {a.re + b.re, a.im + b.im};
-        d[g + i + half] = {a.re - b.re, a.im - b.im};
+        Ci a = p[i], b = halfMul(q[i], twiddles[i * step]);
+        b = {b.re * 2, b.im * 2};
+        p[i] = {a.re + b.re, a.im + b.im};
+        q[i] = {a.re - b.re, a.im - b.im};
       }
+    }
 }
 
-static void sequence(int8_t out[31], int tapMask) {       // x(i+5) = sum of the tapped x(i+k) mod 2
+// How many bits the largest part of d[from..to] needs, without its sign.
+static int bitsOf(const Ci *d, int from, int to) {
+  uint32_t all = 0;
+  for (int i = from; i < to; i++) all |= (uint32_t)(d[i].re ^ d[i].re >> 31) | (uint32_t)(d[i].im ^ d[i].im >> 31);
+  return all ? 32 - __builtin_clz(all) : 0;
+}
+static inline int32_t shifted(int32_t v, int left) { return left >= 0 ? v << left : v >> -left; }
+
+static void sequence(int8_t *out, int length, int tapMask) {   // x(i+5) = sum of the tapped x(i+k) mod 2
   int s[31] = {0, 0, 0, 0, 1};
   for (int i = 0; i + 5 < 31; i++) {
     s[i + 5] = 0;
     for (int k = 0; k < 5; k++) if (tapMask >> k & 1) s[i + 5] ^= s[i + k];
   }
-  for (int i = 0; i < 31; i++) out[i] = 1 - 2 * s[i];
+  for (int i = 0; i < length; i++) out[i] = 1 - 2 * s[i % 31];
 }
 
 bool lteBegin() {
@@ -76,22 +104,23 @@ bool lteBegin() {
 #ifdef ESP_PLATFORM
   uint8_t *scratch = LTE_SCRATCH_ADDR;
 #else
-  const size_t bytes = 3 * N * sizeof(Cf) + (N + 1) * sizeof(float);
+  const size_t bytes = 3 * N * sizeof(Ci) + N * sizeof(uint32_t);
   uint8_t *scratch = (uint8_t *)malloc(bytes);
   if (!scratch) return false;
 #endif
-  x = (Cf *)scratch;
+  if (void *ram = malloc(sizeof LTE_TWIDDLE)) twiddles = (const Ci *)memcpy(ram, LTE_TWIDDLE, sizeof LTE_TWIDDLE);
+  x = (Ci *)scratch;
   spectrum = x + N;
   work = spectrum + N;
-  energy = (float *)(work + N);
+  energy = (uint32_t *)(work + N);
 
-  float sum = 0;
+  float sum = 0, tap[TAPS];
   for (int i = 0; i < TAPS; i++) {                        // low pass at 0.95 MHz
     float t = i - (TAPS - 1) / 2.0f, c = 2 * 0.95f / 16;
-    taps[i] = sinf((float)M_PI * c * t) / ((float)M_PI * t) * (0.54f - 0.46f * cosf(TWO_PI * i / (TAPS - 1)));
-    sum += taps[i];
+    tap[i] = sinf((float)M_PI * c * t) / ((float)M_PI * t) * (0.54f - 0.46f * cosf(TWO_PI * i / (TAPS - 1)));
+    sum += tap[i];
   }
-  for (float &t : taps) t /= sum;
+  for (int i = 0; i < TAPS; i++) taps[i] = (int16_t)lroundf(tap[i] / sum * 32768);
 
   static const int roots[3] = {25, 29, 34};
   for (int u = 0; u < 3; u++)
@@ -99,39 +128,40 @@ bool lteBegin() {
       int m = n < 31 ? n * (n + 1) : (n + 1) * (n + 2);
       pss[u][n] = unit(-(float)M_PI * ((roots[u] * m) % 126) / 63);
     }
-  sequence(sssM, 0b00101);
-  sequence(sssC, 0b01001);
-  sequence(sssZ, 0b10111);
+  sequence(sssM, 62, 0b00101);
+  sequence(sssC, 93, 0b01001);
+  sequence(sssZ, 62, 0b10111);
   return true;
 }
 
 // Mixes offsetHz down to zero, filters and decimates into x[].
 static void decimate(const uint32_t *in, float offsetHz) {
-  static Cf ring[TAPS * 2];                               // written twice, so a run never wraps
-  Cf turn = unit(-TWO_PI * offsetHz / 16e6f), phase = {1, 0};
+  static int16_t ring[TAPS * 2][2];                       // written twice, so a run never wraps
+  const uint32_t turn = cycles(-offsetHz / 16e6f);
+  uint32_t phase = 0;
   int out = 0, meanI = 0, meanQ = 0;                      // the receiver's own spike, at the tuned frequency
   for (int i = 0; i < LTE_SAMPLES; i++) {
     meanI += (int32_t)(in[i] << 12) >> 22;
     meanQ += (int32_t)(in[i] << 22) >> 22;
   }
-  const Cf mean = {(float)meanI / LTE_SAMPLES, (float)meanQ / LTE_SAMPLES};
+  meanI = meanI * 16 / LTE_SAMPLES;
+  meanQ = meanQ * 16 / LTE_SAMPLES;
   for (int i = 0; i < LTE_SAMPLES && out < USED; i++) {
-    Cf s = mul({((int32_t)(in[i] << 12) >> 22) - mean.re, ((int32_t)(in[i] << 22) >> 22) - mean.im}, phase);
-    phase = mul(phase, turn);
-    if ((i & 255) == 255) {                               // stops rounding from growing
-      float k = 1.5f - 0.5f * power(phase);
-      phase = {phase.re * k, phase.im * k};
-    }
+    int32_t re = ((int32_t)(in[i] << 12) >> 22) * 16 - meanI, im = ((int32_t)(in[i] << 22) >> 22) * 16 - meanQ;
+    Ci w = oscillator(phase);
+    w = {w.re >> 16, w.im >> 16};
+    phase += turn;
     int at = i % TAPS;
-    ring[at] = ring[at + TAPS] = s;
+    ring[at][0] = ring[at + TAPS][0] = (int16_t)((re * w.re - im * w.im) >> 14);   // 32 times a sample
+    ring[at][1] = ring[at + TAPS][1] = (int16_t)((re * w.im + im * w.re) >> 14);
     if (i < TAPS - 1 || (i - TAPS + 1) % DECIMATE) continue;
-    const Cf *r = ring + at + 1;
-    float re = 0, im = 0;
+    const int16_t *r = ring[at + 1];
+    re = im = 0;
     for (int k = 0; k < TAPS; k++) {
-      re += r[k].re * taps[k];
-      im += r[k].im * taps[k];
+      re += r[2 * k] * taps[k];
+      im += r[2 * k + 1] * taps[k];
     }
-    x[out++] = {re, im};
+    x[out++] = {re >> 12, im >> 12};                      // ONE times a sample
   }
   while (out < N) x[out++] = {0, 0};
 }
@@ -142,15 +172,16 @@ static void subcarriers(float start, float errorHz, int count, Cf *out) {
   float late = start - first;
   for (int n = 0; n < count; n++) {
     int k = n - count / 2;
-    float w = TWO_PI * ((k < 0 ? k : k + 1) * SPACING + errorHz) / FS;
-    Cf turn = unit(-w), phase = unit(w * late), sum = {0, 0};
+    float w = ((k < 0 ? k : k + 1) * SPACING + errorHz) / FS;
+    uint32_t phase = cycles(w * late), turn = cycles(w);
+    Ci sum = {0, 0};
     for (int t = 0; t < SYMBOL; t++) {
-      Cf v = mul(x[first + t], phase);
+      Ci v = halfMul(x[first + t], oscillator(phase));
       sum.re += v.re;
       sum.im += v.im;
-      phase = mul(phase, turn);
+      phase -= turn;
     }
-    out[n] = sum;
+    out[n] = {sum.re * (2 / ONE), sum.im * (2 / ONE)};
   }
 }
 
@@ -168,28 +199,32 @@ static float cleanness(const Cf channel[62]) {
 
 // The cell group (0 to 167) whose SSS best fits, given what the PSS says about the channel.
 static int matchGroup(int u, const Cf *channel, const Cf *received, float *score, bool *second) {
-  Cf y[62];
-  float energyY = 0, energyH = 0;
+  Cf f[62];
+  float energyY = 0, energyH = 0, peak = 1e-9f;
   for (int n = 0; n < 62; n++) {
-    y[n] = mulConj(received[n], channel[n]);
+    f[n] = mulConj(received[n], channel[n]);
     energyY += power(received[n]);
     energyH += power(channel[n]);
+    peak = std::max({peak, fabsf(f[n].re), fabsf(f[n].im)});
   }
-  float best = 0;
+  const float scale = (1 << 20) / peak;
+  Ci y[62];
+  for (int n = 0; n < 62; n++) y[n] = {(int32_t)(f[n].re * scale), (int32_t)(f[n].im * scale)};
+  int64_t best = 0;
   int group = 0;
   for (int id = 0; id < 168; id++) {
     int q1 = id / 30, q = (id + q1 * (q1 + 1) / 2) / 30, mm = id + q * (q + 1) / 2;
     int m0 = mm % 31, m1 = (m0 + mm / 31 + 1) % 31;
     for (int half = 0; half < 2; half++) {                // the two in a 10 ms frame differ
       int a = half ? m1 : m0, b = half ? m0 : m1;
-      Cf sum = {0, 0};
+      const int8_t *ma = sssM + a, *mb = sssM + b, *ce = sssC + u, *co = sssC + u + 3, *z = sssZ + a % 8;
+      Ci sum = {0, 0};
       for (int n = 0; n < 31; n++) {
-        int even = sssM[(n + a) % 31] * sssC[(n + u) % 31];
-        int odd = sssM[(n + b) % 31] * sssC[(n + u + 3) % 31] * sssZ[(n + a % 8) % 31];
+        int even = ma[n] * ce[n], odd = mb[n] * co[n] * z[n];
         sum.re += even * y[2 * n].re + odd * y[2 * n + 1].re;
         sum.im += even * y[2 * n].im + odd * y[2 * n + 1].im;
       }
-      float s = power(sum) / (energyY * energyH + 1e-9f);
+      int64_t s = (int64_t)sum.re * sum.re + (int64_t)sum.im * sum.im;
       if (s > best) {
         best = s;
         group = id;
@@ -197,7 +232,7 @@ static int matchGroup(int u, const Cf *channel, const Cf *received, float *score
       }
     }
   }
-  *score = best;
+  *score = (float)best / (scale * scale) / (energyY * energyH + 1e-9f);
   return group;
 }
 
@@ -347,17 +382,27 @@ static bool readBroadcast(int pss, float errorHz, int id, LteInfo *info) {
 }
 
 int lteFind(const uint32_t *samples, float offsetHz, float errorHz, float withinHz, LteCell found[3]) {
-  return lteFindPolled(samples, offsetHz, errorHz, withinHz, found, nullptr, nullptr);
+  return lteFindPolled(samples, offsetHz, errorHz, withinHz, found, nullptr, nullptr, false);
 }
 
 int lteFindPolled(const uint32_t *samples, float offsetHz, float errorHz, float withinHz, LteCell found[3],
-                  bool (*stop)(void *), void *context) {
+                  bool (*stop)(void *), void *context, bool eager) {
   if (!lteBegin()) return 0;
   decimate(samples, offsetHz);
-  energy[0] = 0;
-  for (int i = 0; i < N; i++) energy[i + 1] = energy[i] + power(x[i]);
-  memcpy(spectrum, x, N * sizeof(Cf));
+
+  // The energy of each symbol-long run. Samples are cut to 12 bits, so 133 squares fit.
+  const int cut = std::max(0, bitsOf(x, 0, USED) - 11);
+  auto square = [cut](Ci v) { v = {v.re >> cut, v.im >> cut}; return (uint32_t)(v.re * v.re + v.im * v.im); };
+  uint32_t sum = 0;
+  for (int t = 0; t < SYMBOL; t++) sum += square(x[t]);
+  for (int t = 0; t < USED - SYMBOL; t++) {
+    energy[t] = sum + 1;
+    sum += square(x[t + SYMBOL]) - square(x[t]);
+  }
+  memcpy(spectrum, x, N * sizeof(Ci));
   forward(spectrum);
+  const int lift = 19 - bitsOf(spectrum, 0, N);           // leaves room for the 10 bits a transform adds
+  for (int i = 0; i < N; i++) spectrum[i] = {shifted(spectrum[i].re, lift), shifted(spectrum[i].im, lift)};
 
   const int first = (int)ceilf(SSS_BEFORE), last = USED - SYMBOL;
   const int step = 8, middle = lroundf(errorHz / BIN), reach = std::max(0, (int)ceilf(withinHz / BIN / step - 0.5f));
@@ -372,44 +417,41 @@ int lteFindPolled(const uint32_t *samples, float offsetHz, float errorHz, float 
         break;
       }
       int s = middle + h * step;
-      memset(work, 0, N * sizeof(Cf));
+      memset(work, 0, N * sizeof(Ci));
       for (int k = -BAND; k <= BAND; k++) {
         int to = LTE_REVERSED[(k + s) & (N - 1)];
-        Cf r = {LTE_REPLICA[u][k + BAND][0], LTE_REPLICA[u][k + BAND][1]};
-        work[to] = mulConj(spectrum[to], r);
+        work[to] = halfMulConj(spectrum[to], {LTE_REPLICA[u][k + BAND][0], LTE_REPLICA[u][k + BAND][1]});
       }
       inverse(work);
+      const int drop = std::max(0, bitsOf(work, first, last) - 15);
+      uint32_t topP = 0, topE = 1;                        // the best power over energy, compared without dividing
+      int topAt = first;
       for (int t = first; t < last; t++) {
-        float p = power(work[t]), e = energy[t + SYMBOL] - energy[t];
-        if (p > best * e) {
-          best = p / (e + 1e-9f);
-          at = t;
-          shift = s;
-        }
+        int32_t re = work[t].re >> drop, im = work[t].im >> drop;
+        uint32_t p = (uint32_t)(re * re) + (uint32_t)(im * im);
+        if ((uint64_t)p * topE > (uint64_t)topP * energy[t]) topP = p, topE = energy[t], topAt = t;
       }
+      // Undo the shifts, the replica's scale, and the halving in halfMulConj.
+      float ratio = ldexpf((float)topP / topE, 2 * (drop - lift - cut) + 2) * LTE_REPLICA_PEAK * LTE_REPLICA_PEAK;
+      if (ratio > best) best = ratio, at = topAt, shift = s;
     }
     if (halted) break;
     best /= (float)N * N * LTE_REPLICA_ENERGY;
-    if (best < PSS_MIN) continue;
+    if (best < (eager ? PSS_EAGER : PSS_MIN)) continue;
 
     // The phase turned between the halves of the symbol refines the carrier offset.
     float coarse = shift * BIN;
-    Cf half[2] = {};
+    Ci half[2] = {};
     for (int t = 0; t < SYMBOL - 1; t++) {
-      Cf r = {0, 0};
-      // Undo the replica's spectrum the slow way once: only for a likely cell.
-      for (int n = 0; n < 62; n++) {
-        Cf v = mul(pss[u][n], unit(TWO_PI * carrier(n) * SPACING / FS * t));
-        r.re += v.re;
-        r.im += v.im;
-      }
-      Cf v = mul(mulConj(x[at + t], r), unit(-TWO_PI * coarse / FS * t));
-      Cf &h = half[t >= (SYMBOL - 1) / 2];
+      Ci r = {LTE_REPLICA_TIME[u][t][0], LTE_REPLICA_TIME[u][t][1]};
+      Ci v = halfMulConj(x[at + t], r), w = turned(-shift * t);
+      v = halfMul({v.re * 16, v.im * 16}, w);
+      Ci &h = half[t >= (SYMBOL - 1) / 2];
       h.re += v.re;
       h.im += v.im;
     }
-    Cf turned = mulConj(half[1], half[0]);
-    float error = coarse + atan2f(turned.im, turned.re) / TWO_PI * FS / ((SYMBOL - 1) / 2);
+    Cf turn = mulConj({(float)half[1].re, (float)half[1].im}, {(float)half[0].re, (float)half[0].im});
+    float error = coarse + atan2f(turn.im, turn.re) / TWO_PI * FS / ((SYMBOL - 1) / 2);
 
     Cf channel[62], received[62];
     subcarriers(at, error, 62, channel);
@@ -419,10 +461,10 @@ int lteFindPolled(const uint32_t *samples, float offsetHz, float errorHz, float 
     float score;
     bool second = false;
     int group = matchGroup(u, channel, received, &score, &second);
-    if (score < SSS_MIN) continue;
-    float mean = best * (energy[at + SYMBOL] - energy[at]) / SYMBOL;
+    if (score < (eager ? SSS_EAGER : SSS_MIN)) continue;
+    float mean = ldexpf(best * energy[at], 2 * cut) / (ONE * ONE) / SYMBOL;
     found[count++] = {3 * group + u, 10 * log10f(mean + 1e-9f) - 20 * log10f(511), best, snr, error, at / (FS / 1e6f), second, {}};
-    if (!second) readBroadcast(at, error, found[count - 1].id, &found[count - 1].info);
+    if (!eager && !second) readBroadcast(at, error, found[count - 1].id, &found[count - 1].info);
   }
   std::sort(found, found + count, [](const LteCell &a, const LteCell &b) { return a.dbfs > b.dbfs; });
   return count;
