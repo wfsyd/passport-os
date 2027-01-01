@@ -38,7 +38,7 @@ const float SPAN_MHZ = 7.5f;                  // half the 16 MHz span, with the 
 const float CANDIDATE_MHZ = 5.5f;             // only carriers this close to the tuned frequency
 const int PASS_SNAPS = 12;                    // snapshots per centre, spread over the 5 ms sync period
 const int PASS_CENTRES = 3;                   // centres per cell pass, between strength sweeps
-const int64_t IDLE_US = 600LL * 1000000LL;    // back to passport-os after 10 minutes with no key
+const int64_t IDLE_US = 3600LL * 1000000LL;   // back to passport-os after 60 minutes with no key
 const int64_t EXPIRE_US = 900LL * 1000000LL;  // a cell not heard for 15 minutes is dropped
 const int MAX_CENTRES = 64;
 const int MAX_BLOCKS = 16;
@@ -518,7 +518,7 @@ void scan_run(void) {
       continue;
     }
     if (now_us() - last_input_us > IDLE_US) {
-      console_logf("IDLE 10 minutes, back to passport-os");
+      console_logf("IDLE 60 minutes, back to passport-os");
       log_flush();
       esp_restart();
     }

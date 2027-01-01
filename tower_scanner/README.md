@@ -8,7 +8,7 @@ Every confirmed cell and each carrier's strength is also saved to a ring in the 
 partition (see "Saved log"), and the header shows how many records are saved.
 
 This is a separate image (`towers`) for the passport-os badge. It blanks `otadata` first thing, so
-any reset (crash, power cut, OK button, 10 minutes without a key) boots passport-os again.
+any reset (crash, power cut, OK button, 60 minutes without a key) boots passport-os again.
 The scanner never writes, initialises or erases NVS, SPIFFS or any partition except `otadata` and
 `towerlog`.
 
@@ -116,7 +116,7 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
   +-45 kHz.
 - Alias rule: a cell with the same ID about 16 MHz away (15.5 to 16.5 MHz) is compared by peak level,
   and the weaker is dropped.
-- Idle: 10 minutes without a key returns to passport-os.
+- Idle: 60 minutes without a key returns to passport-os.
 - Key `l` on the console prints every saved record as CSV between `LOGBEGIN` and `LOGEND`. Each
   line waits up to 200 ms for the USB buffer and the whole dump is bounded at 60 s, so a PC that
   stops reading cannot hang the scanner. The dump is run between captures, never during one.
