@@ -25,7 +25,6 @@ SECTORS = 14
 MAGIC, VERSION = 0x54, 1
 TYPES = {1: "cell", 2: "strength"}
 CARRIERS = ["Telstra", "Optus", "Vodafone"]
-CITIES = ["Hobart", "Syd/Melb", "Brisbane", "Perth", "Adelaide", "Canberra", "Darwin"]
 NO_ID, NO_SNR, NO_BUSY = 0xFFFF, 0x7FFF, 255
 FMT = "<BBBBIIIIHhhBBHH"          # 32 bytes; the last field is the CRC
 
@@ -82,7 +81,6 @@ def zone_for(name):
 
 def to_row(rec, tz):
     carrier = CARRIERS[rec["carrier"]] if rec["carrier"] < len(CARRIERS) else str(rec["carrier"])
-    city = CITIES[rec["city"]] if rec["city"] < len(CITIES) else str(rec["city"])
     if rec["unix"]:
         when = datetime.fromtimestamp(rec["unix"], tz=timezone.utc)
         local = when.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -92,12 +90,12 @@ def to_row(rec, tz):
     snr = "" if rec["snr_x10"] == NO_SNR else f"{rec['snr_x10'] / 10:.1f}"
     busy = "" if rec["busy"] == NO_BUSY else str(rec["busy"])
     cell = "" if rec["cell_id"] == NO_ID else str(rec["cell_id"])
-    return [rec["seq"], local, utc, TYPES.get(rec["type"], str(rec["type"])), city, carrier,
+    return [rec["seq"], local, utc, TYPES.get(rec["type"], str(rec["type"])), carrier,
             f"{rec['khz'] / 1000:.3f}", cell, snr, f"{rec['level_x10'] / 10:.1f}", busy,
             rec["hits"], rec["uptime_s"]]
 
 
-HEADER = ["seq", "local_time", "utc_time", "type", "city", "carrier", "mhz", "cell_id", "snr_db",
+HEADER = ["seq", "local_time", "utc_time", "type", "carrier", "mhz", "cell_id", "snr_db",
           "level_db", "busy_pct", "hits", "uptime_s"]
 
 
