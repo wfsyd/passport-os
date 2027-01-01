@@ -13,3 +13,4 @@ target_link_options(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=chip_v7_set_chan_ana"
     "-Wl,--wrap=set_rx_gain_cal_dc"
     "-Wl,--wrap=set_rx_gain_table")
+target_compile_options(${COMPONENT_LIB} PRIVATE -O2)

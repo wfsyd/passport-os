@@ -63,9 +63,11 @@ static void tower(std::vector<C> &out, int id, double rms, double offset, double
   }
 }
 // The broadcast message, coded as a tower does (36.212 5.3.1), and its 240 symbols for one frame.
+static int phich = 0;                                     // added here, for scanner_sim.cpp
 static std::vector<C> broadcast(int id, int width, int ports, int frame) {
   std::vector<int> b(24, 0);
   for (int i = 0; i < 3; i++) b[i] = width >> (2 - i) & 1;
+  for (int i = 0; i < 3; i++) b[3 + i] = phich >> (2 - i) & 1;
   for (int i = 0; i < 8; i++) b[6 + i] = (frame / 4) >> (7 - i) & 1;
   std::vector<int> r = b;                                 // the check, by long division
   r.resize(40, 0);

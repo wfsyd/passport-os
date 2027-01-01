@@ -30,6 +30,7 @@ SOC_RESERVE_MEMORY_REGION(0x3fca0000, 0x3fcc0000, c3_rf_dump);
 #define GAIN_REG       0x6001c02cu
 #define DUMP_ENABLE    (1u << 31)
 #define DUMP_RATE_16   (1u << 16) /* divides the 80 MS/s dump clock by five: 16 MS/s */
+#define DUMP_RATE_40   (1u << 15) /* divides it by two: 40 MS/s */
 #define DUMP_TRIGGER   (1u << 19)
 #define DUMP_DONE      (1u << 18)
 #define DUMP_TIMEOUT_US 20000
@@ -112,14 +113,19 @@ static bool IRAM_ATTR __attribute__((noinline)) dump_trigger(uint32_t owner, uin
     return true;
 }
 
-static bool acquire_iq(unsigned n, int64_t *start) {
+/* Everything slow comes before the wait, and the last stretch of it is inside the critical section, so
+ * the capture starts within a few microseconds of when. */
+static bool acquire_iq(unsigned n, uint32_t rate, int64_t when, int64_t *start) {
     prepare_rx();
     if (!gain_applied) return false;
 
     for (unsigned j = 0; j < n; j++) IQ_BUFFER[j] = UNWRITTEN;
+    if (when - esp_timer_get_time() < 20000)
+        while (esp_timer_get_time() < when - 60) {}
     taskENTER_CRITICAL(&capture_mux);
     uint32_t owner = REG_READ(SRAM_OWNER_REG);
-    uint32_t ctrl = DUMP_ENABLE | DUMP_RATE_16 | n;
+    uint32_t ctrl = DUMP_ENABLE | rate | n;
+    while (esp_timer_get_time() < when && when - esp_timer_get_time() <= 60) {}
     dump_trigger(owner, ctrl, start);
     while (!(REG_READ(DUMP_CTRL_REG) & DUMP_DONE) && esp_timer_get_time() - *start < DUMP_TIMEOUT_US) {}
     bool done = (REG_READ(DUMP_CTRL_REG) & DUMP_DONE) != 0;
@@ -153,14 +159,14 @@ void receiver_gain_manual(unsigned index) {
 
 const uint32_t *receiver_capture(unsigned n) {
     int64_t at;
-    return receiver_capture_at(n, 0, &at);
+    return receiver_capture_at(n, RECEIVER_16_MSPS, 0, &at);
 }
 
-const uint32_t *receiver_capture_at(unsigned n, int64_t when, int64_t *at) {
+void receiver_prepare(void) { prepare_rx(); }
+
+const uint32_t *receiver_capture_at(unsigned n, receiver_rate_t rate, int64_t when, int64_t *at) {
     if (!n || n > IQ_WORDS) return NULL;
-    if (when - esp_timer_get_time() < 20000)
-        while (esp_timer_get_time() < when) {}
-    if (!acquire_iq(n, at)) return NULL;
+    if (!acquire_iq(n, rate == RECEIVER_40_MSPS ? DUMP_RATE_40 : DUMP_RATE_16, when, at)) return NULL;
     return IQ_BUFFER;
 }
 

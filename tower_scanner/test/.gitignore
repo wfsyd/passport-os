@@ -1,0 +1,24 @@
+# What the Makefile builds
+*.o
+*.csv
+*.bin
+!reference/*.bin
+ref.txt
+new.txt
+sim.txt
+sim_sky.txt
+expected.txt
+lte_test
+network_cells
+network_test
+nr_test
+starlink_test
+phones_test
+tuned_test
+scanner_sim
+eager_test
+dump_ref
+dump_new
+towerlog_test
+towerlog_gen
+busy_test

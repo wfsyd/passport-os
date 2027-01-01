@@ -1,4 +1,5 @@
-/* GPL-3.0. Unchanged from ESP-SDR (https://github.com/ESPARGOS/esp-sdr), main/common, commit 1e8715f. */
+/* GPL-3.0. From ESP-SDR (https://github.com/ESPARGOS/esp-sdr), main/common, commit 1e8715f.
+ * Changed: plan B starts at 1804 MHz instead of 1842, so the PLL goes down to 2165 MHz. */
 #pragma once
 #include <stdbool.h>
 
@@ -14,7 +15,7 @@ typedef struct {
 } rx_lo_plan_t;
 
 static inline rx_lo_plan_t rx_lo_plan(unsigned mhz) {
-    bool alternate = mhz >= 1842 && mhz < 2210;
+    bool alternate = mhz >= 1804 && mhz < 2210;
     unsigned khz = mhz * (alternate ? 1200u : 1000u);
     return (rx_lo_plan_t){khz / 1000u, (int)(khz % 1000u), alternate};
 }

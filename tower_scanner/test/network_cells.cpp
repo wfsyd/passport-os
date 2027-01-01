@@ -1,5 +1,5 @@
-// Finds the cells in the 8 recorded snapshots (network_samples.bin) and checks that the cell ID
-// recorded with each one comes out, as network_test.cpp does. Run from the test/ folder.
+// Finds the cells in the 8 simulated snapshots (network_samples.bin) and checks that the cell ID
+// simulated with each one comes out, as network_test.cpp does. Run from the test/ folder.
 //   c++ -O2 -std=c++17 -I../components/lte network_cells.cpp ../components/lte/lte.cpp -o network_cells
 #undef NDEBUG
 #include <cassert>
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     tests++;
   }
   fclose(file);
-  printf("%d of %d recorded cells found\n", hits, tests);
+  printf("%d of %d simulated cells found\n", hits, tests);
   assert(tests == 8);
   assert(hits >= 7);
   return 0;

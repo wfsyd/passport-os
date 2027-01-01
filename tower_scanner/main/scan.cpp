@@ -22,15 +22,22 @@ extern "C" {
 #include "ui.h"
 }
 #include "busy.h"
+#include "network.h"
+#include "scan_core.h"
 #include <ctime>
 #include "lte.h"
 #include "places.h"
+
+int city = 1;                                 // PLACES[1] is Syd/Melb, as the app starts there
+float ppm = -27.0f;                           // the crystal: about 27 ppm low, as this board is measured
+float noise_db;
+unsigned gain;
+const int64_t LOG_EVERY_US = 300LL * 1000000LL; // a cell or carrier is logged at most this often
 
 namespace {
 
 // 16 MS/s: a snapshot of 16380 samples is 1.02 ms and spans 16 MHz, 512 FFT bins of 31.25 kHz.
 const int SNAP_SAMPLES = 16380;
-const int64_t LOG_EVERY_US = 300LL * 1000000LL; // a cell or carrier is logged at most this often
 const int LOG_QUEUE = 32;                     // records waiting for a flash write between captures
 const uint32_t UNIX_2026 = 1767225600;        // 2026-01-01T00:00:00Z: earlier means the clock was never set
 const int64_t DUMP_DEADLINE_US = 60LL * 1000000LL;
@@ -48,9 +55,7 @@ const int MAX_BLOCKS = SCAN_MAX_BLOCKS;
 const int MAX_PPM = 16;
 
 struct centre_t { uint32_t khz; int carrier; };
-struct cell_t { int carrier; uint32_t khz; int id; float snr, peak; int hits; bool confirmed; int64_t last_us, logged_us, sync_us; };
 
-int city = 1;                                 // PLACES[1] is Syd/Melb, as the app starts there
 centre_t centres[MAX_CENTRES];
 int ncentres;
 uint8_t *codes;                               // BUSY_COLUMNS x BUSY_CELLS, see busy.h
@@ -64,25 +69,27 @@ bool tlog_ok;
 towerlog_rec_t logq[LOG_QUEUE];
 int logq_n;
 bool dump_request, city_request;
-float noise_db;
+int page_request = -1;                        // from the PC, shown as if UP had been pressed
 const int MAX_CELLS = 48;                     // confirmed and not; the screen shows SCAN_MAX_CELLS
 cell_t cells[MAX_CELLS];
 int ncells;
 float ppm_hist[MAX_PPM];
 int nppm;
-float ppm = -27.0f;                           // the crystal: about 27 ppm low, as this board is measured
 unsigned round_no;
 int rounds_quiet;
 bool confirmed_round;
 int cursor;
 bool need_strength;
 int64_t swept_us;
-unsigned gain;
 volatile button_t pending = BUTTON_NONE;
 int64_t last_input_us;
 char progress[48] = "starting";
 
+}  // namespace
+
 int64_t now_us() { return esp_timer_get_time(); }
+
+namespace {
 
 // Busy wait, for showing a message before the restart.
 void wait_ms(unsigned ms) {
@@ -92,8 +99,10 @@ void wait_ms(unsigned ms) {
 
 const char *carrier_name(int c) { return CARRIER_NAMES[c]; }
 
-// Keys: the three buttons, or the console letters u, d and o (a PC at the USB port). The console
-// letter c moves to the next city's licence list, which only the PC needs.
+}  // namespace
+
+// Keys: the three buttons, or the console letters u, d and o (a PC at the USB port). Only the PC has
+// these: 1 to 8 go to that page, l prints the log, c moves to the next city's licence list.
 bool poll_inputs() {
   if (pending != BUTTON_NONE) return true;
   static int64_t yielded;
@@ -110,6 +119,10 @@ bool poll_inputs() {
     else if (c == 'o' || c == 'O') b = BUTTON_OK;
     else if (c == 'l' || c == 'L') dump_request = true;      // run by scan_run, between captures
     else if (c == 'c' || c == 'C') city_request = true;
+    else if (c >= '1' && c < '1' + PAGE_COUNT) {
+      page_request = c - '1';
+      b = BUTTON_UP;
+    }
   }
   if (b != BUTTON_NONE) {
     pending = b;
@@ -119,6 +132,8 @@ bool poll_inputs() {
 }
 
 bool stop_cb(void *) { return poll_inputs(); }
+
+namespace {
 
 int carrier_of(uint32_t khz) {
   const Place &p = PLACES[city];
@@ -157,12 +172,16 @@ void build_centres() {
   std::sort(centres, centres + ncentres, [](const centre_t &a, const centre_t &b) { return a.khz < b.khz; });
 }
 
+}  // namespace
+
 void set_progress(const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);
   vsnprintf(progress, sizeof progress, fmt, args);
   va_end(args);
 }
+
+namespace {
 
 uint32_t clock_unix() {
   // The clock is never set here. It is whatever the ESP-IDF RTC boot-time registers give.
@@ -189,6 +208,8 @@ int busy_of_khz(uint32_t khz) {
   int b = block_of(khz);
   return b < 0 || b >= MAX_BLOCKS ? -1 : block_busy[b];
 }
+
+}  // namespace
 
 towerlog_rec_t make_rec(uint8_t type, int carrier, uint32_t khz, uint16_t id, float snr, float level, int busy,
                         uint16_t hits) {
@@ -224,6 +245,8 @@ void log_flush() {
   }
   logq_n = 0;
 }
+
+namespace {
 
 // Prints every saved record as CSV between LOGBEGIN and LOGEND. Each line waits for the USB
 // buffer for at most 200 ms, and the whole dump for DUMP_DEADLINE_US, so it cannot hang.
@@ -276,6 +299,24 @@ bool survey(unsigned mhz) {
   return true;
 }
 
+}  // namespace
+
+const uint32_t *grab(receiver_rate_t rate, int64_t when, int64_t *at) {
+  const uint32_t *smp = receiver_capture_at(SNAP_SAMPLES, rate, when, at);
+  if (!smp) return nullptr;
+  int clipped = 0;
+  for (int i = 0; i < SNAP_SAMPLES; i++) clipped += std::max(abs(receiver_i(smp[i])), abs(receiver_q(smp[i]))) >= 510;
+  if (clipped <= SNAP_SAMPLES / 1000 || gain < 4) return smp;
+  gain -= 4;
+  receiver_gain_manual(gain);
+  console_logf("OVERLOAD gain down to %u", gain);
+  return nullptr;
+}
+
+float block_level(int block) { return block < MAX_BLOCKS && block_known[block] ? block_db[block] : -100; }
+
+namespace {
+
 bool measure_noise() {
   float least = 0;
   for (unsigned mhz : {2230u, 2265u, 2720u}) {          // quiet frequencies: no carrier uses them
@@ -286,6 +327,8 @@ bool measure_noise() {
   console_logf("NOISE %.1f dBFS", noise_db);
   return true;
 }
+
+}  // namespace
 
 bool strength_sweep() {
   set_progress("strength: noise");
@@ -315,6 +358,8 @@ bool strength_sweep() {
   if (log) strength_logged_us = now_us();
   return true;
 }
+
+namespace {
 
 unsigned within_hz() {
   // Two full rounds with nothing confirmed: search widely on alternate rounds.
@@ -356,6 +401,8 @@ void log_cell(cell_t &e, int64_t when) {
   e.logged_us = when;
 }
 
+}  // namespace
+
 // Whether two sync pairs are a whole number of 5 ms periods apart, as one cell's always are. The
 // crystal also runs the clock, so its error is taken out; what is left of it widens the limit.
 bool in_step(int64_t a_us, int64_t b_us) {
@@ -363,6 +410,8 @@ bool in_step(int64_t a_us, int64_t b_us) {
   double off = fabs(apart - period * round(apart / period));
   return off <= SYNC_SLACK_US + fabs(apart) * (nppm ? 3e-6 : 40e-6);
 }
+
+namespace {
 
 void record(const centre_t &c, const LteCell &f, int64_t when) {
   const int64_t sync = when + (int64_t)lroundf(f.at);
@@ -390,7 +439,12 @@ void record(const centre_t &c, const LteCell &f, int64_t when) {
       remove_cell(victim);
     }
     hit = ncells++;
-    cells[hit] = {c.carrier, c.khz, f.id, f.snr, f.dbfs, 0, false, when, 0, sync};
+    cells[hit] = {};
+    cells[hit].carrier = c.carrier;
+    cells[hit].khz = c.khz;
+    cells[hit].id = f.id;
+    cells[hit].peak = f.dbfs;
+    cells[hit].last_us = when;
   }
   cell_t &e = cells[hit];
   // The limit on the timing grows with the gap, so hits far apart say less: then it takes three.
@@ -400,6 +454,8 @@ void record(const centre_t &c, const LteCell &f, int64_t when) {
   e.peak = std::max(e.peak, f.dbfs);
   e.last_us = when;
   e.sync_us = sync;
+  e.offset_hz = f.offsetHz;
+  e.frame_us = sync + (f.second ? 5000 : 0);
   if (!e.confirmed && (close || e.hits >= 3)) {
     e.confirmed = true;
     confirmed_round = true;
@@ -423,6 +479,151 @@ void expire(int64_t when) {
     else i++;
 }
 
+}  // namespace
+
+// Towers keep time far better than we do: our clock is off by the same share as the crystal.
+double our_time(double us) { return us * (1 - (double)ppm * 1e-6); }
+
+int64_t coming_time(int64_t once, int period) {
+  const double apart = our_time(period);
+  const int64_t now = now_us(), when = once + (int64_t)(ceil((double)(now + 3000 - once) / apart) * apart);
+  if (when - now > 18000) vTaskDelay(pdMS_TO_TICKS((when - now - 15000) / 1000));   // the capture waits up to 20 ms
+  return when;
+}
+
+namespace {
+
+const int AIM_US = 300;                       // how far into an aimed snapshot the PSS should fall
+const int AIMED = 8, WIDTH_TRIES = 64, NET_TRIES = 24;
+
+bool width_known(const cell_t &c) { return c.info.mhz > 0; }
+bool net_readable(const cell_t &c) { return c.info.mhz >= 3 && !c.net_count && c.net_tries < NET_TRIES; }
+
+bool reachable(const cell_t &c, unsigned mhz, bool moves) {
+  return c.confirmed && llabs((int64_t)c.khz - (int64_t)mhz * 1000) <= (int64_t)(CANDIDATE_MHZ * 1000) &&
+         now_us() - c.last_us < (moves ? 5 : 60) * 1000000LL;
+}
+
+// A cell found again in an aimed snapshot. Its broadcast has a check of its own, so once read it is sure.
+void found_again(cell_t &c, const LteCell &f, int64_t at) {
+  c.last_us = at;
+  c.offset_hz = f.offsetHz;
+  c.sync_us = at + lroundf(f.at);
+  c.frame_us = c.sync_us + (f.second ? 5000 : 0);
+  if (f.info.mhz <= 0) return;
+  c.info = f.info;
+  c.read_us = c.frame_us;
+}
+
+int carrier_named(const cell_t &c) {
+  if (c.net[0].country != 505) return -1;
+  return c.net[0].network == 1 ? TELSTRA : c.net[0].network == 2 ? OPTUS : c.net[0].network == 3 ? VODAFONE : -1;
+}
+
+// One try at the network: it is in the second half of every other frame.
+void read_network(cell_t &c, bool moves) {
+  const int nudge[3] = {0, 1, -1};            // a 20 MHz cell is wider than a snapshot, so try its edges in turn
+  const unsigned near = (c.khz + 500) / 1000;
+  const unsigned mhz = c.info.mhz > 15 ? near + nudge[c.net_tries % 3] : c.info.mhz > 10 ? near : c.khz / 1000 + 1;
+  c.net_tries++;
+  receiver_tune(mhz);
+  receiver_prepare();
+  const bool odd = (c.info.frame + llround((double)(c.frame_us - c.read_us) / our_time(10000))) & 1;
+  int64_t at;
+  const uint32_t *smp = grab(RECEIVER_16_MSPS, coming_time(c.frame_us + (odd ? 15000 : 5000) - NETWORK_AT, 20000), &at);
+  if (!smp) return;
+  LteCell found[3];
+  LteOptions options;
+  options.stop = stop_cb;
+  options.eager = true;
+  const float offset = c.khz * 1000.0f - mhz * 1e6f;
+  const int n = lteSearch(smp, offset, moves ? c.offset_hz : ppm * 1e-3f * c.khz, 3900, found, options);
+  for (int j = 0; j < n; j++) {
+    if (found[j].id != c.id || !found[j].second) continue;
+    LteCell f = found[j];
+    f.info = {};
+    found_again(c, f, at);
+    f.info = c.info;
+    f.info.frame = (c.info.frame + (int)llround((double)(c.frame_us - c.read_us) / our_time(10000)) - 1) & 1023;
+    NetworkInfo net = {};
+    const int64_t t0 = now_us();
+    const NetworkResult result = networkRead((uint32_t *)smp, offset, f, &net);
+    const int took = (int)((now_us() - t0) / 1000);
+    if (result != NETWORK_READ) {
+      console_logf("NET %.1f %d %s try %d, %d ms, PSS at %.0f us", c.khz / 1000.0f, c.id, result == NETWORK_HALF ? "half read" : "nothing",
+                   c.net_tries, took, f.at);
+      return;
+    }
+    c.net_count = net.count;
+    for (int i = 0; i < 2 && i < net.count; i++)
+      c.net[i] = {(int16_t)net.code[i].country, (int16_t)net.code[i].network, (int16_t)net.code[i].digits};
+    c.area = net.area;
+    c.number = net.cell;
+    if (carrier_named(c) >= 0) c.carrier = carrier_named(c);
+    console_logf("NET %.1f %d is %d-%0*d, %d sharing, area %d, tower %u sector %u, try %d, %d ms", c.khz / 1000.0f, c.id, net.code[0].country,
+                 net.code[0].digits, net.code[0].network, net.count, net.area, (unsigned)(net.cell >> 8), (unsigned)(net.cell & 255),
+                 c.net_tries, took);
+    towerlog_rec_t r = make_rec(TOWERLOG_TYPE_NETWORK, c.carrier, c.khz, (uint16_t)c.id, 0, 0,
+                                net.code[0].country == 505 ? net.code[0].network : -1, (uint16_t)net.area);
+    r.snr_x10 = (int16_t)(net.cell & 0xFFFF);
+    r.level_x10 = (int16_t)(net.cell >> 16);
+    log_push(r);
+    return;
+  }
+}
+
+}  // namespace
+
+bool still_trying(const cell_t &c) {
+  return c.net_count ? false : width_known(c) ? net_readable(c) : c.width_tries < WIDTH_TRIES;
+}
+
+bool aim_cells(cell_t *list, int n, unsigned mhz, bool moves) {
+  for (int s = 0; s < AIMED; s++) {
+    if (poll_inputs()) return false;
+    cell_t *next = nullptr;                   // whichever unread one has had the fewest tries
+    for (int i = 0; i < n; i++)
+      if (!width_known(list[i]) && list[i].width_tries < WIDTH_TRIES && reachable(list[i], mhz, moves) &&
+          (!next || list[i].width_tries < next->width_tries))
+        next = &list[i];
+    if (!next) break;
+    cell_t &c = *next;
+    c.width_tries++;
+    receiver_tune(mhz);
+    receiver_prepare();
+    int64_t at;
+    const uint32_t *smp = grab(RECEIVER_16_MSPS, coming_time(c.frame_us - AIM_US, 10000), &at);
+    if (!smp) continue;
+    LteCell found[3];
+    LteOptions options;
+    options.stop = stop_cb;
+    options.eager = true;
+    options.broadcast = c.id;
+    const int k = lteSearch(smp, c.khz * 1000.0f - mhz * 1e6f, moves ? c.offset_hz : ppm * 1e-3f * c.khz, 3900, found, options);
+    for (int j = 0; j < k; j++) {
+      if (found[j].id != c.id) continue;
+      if (!moves && !in_step(c.sync_us, at + lroundf(found[j].at))) continue;
+      found_again(c, found[j], at);
+      if (!width_known(c)) continue;
+      console_logf("WIDTH %.1f %d is %.1f MHz, %d antennas, frame %d, try %d", c.khz / 1000.0f, c.id, c.info.mhz, c.info.ports, c.info.frame,
+                   c.width_tries);
+      log_push(make_rec(TOWERLOG_TYPE_WIDTH, c.carrier, c.khz, (uint16_t)c.id, found[j].snr, c.info.mhz, -1, (uint16_t)c.info.ports));
+    }
+  }
+  return !poll_inputs();
+}
+
+bool read_networks(cell_t *list, int n, unsigned mhz, bool moves) {
+  for (int i = 0; i < n; i++)
+    for (int t = 0; t < 3 && net_readable(list[i]) && reachable(list[i], mhz, moves); t++) {
+      if (poll_inputs()) return false;
+      read_network(list[i], moves);
+    }
+  return !poll_inputs();
+}
+
+namespace {
+
 // Snapshots at phases spread over the 5 ms sync period, then each candidate carrier within
 // 5.5 MHz of the tuned frequency. Returns false if a button was pressed.
 bool cell_pass(const centre_t &c) {
@@ -434,15 +635,19 @@ bool cell_pass(const centre_t &c) {
     if (d <= (int64_t)(CANDIDATE_MHZ * 1000)) cand[ncand++] = j;
   }
   unsigned within = within_hz();
+  LteOptions options;
+  options.stop = stop_cb;
+  options.eager = true;
   int64_t findUs = 0;
+  receiver_prepare();
   for (int s = 0; s < PASS_SNAPS; s++) {
     if (poll_inputs()) return false;
-    int64_t target = now_us() + 1000;
+    int64_t target = now_us() + 1500;       // filling the buffer comes first
     int64_t phase = (int64_t)s * 5000 / PASS_SNAPS;
     int64_t when = target - target % 5000 + phase;
     if (when < target) when += 5000;
     int64_t at = 0;
-    const uint32_t *smp = receiver_capture_at(SNAP_SAMPLES, when, &at);
+    const uint32_t *smp = receiver_capture_at(SNAP_SAMPLES, RECEIVER_16_MSPS, when, &at);
     if (!smp) continue;
     for (int k = 0; k < ncand; k++) {
       const centre_t &cc = centres[cand[k]];
@@ -450,14 +655,14 @@ bool cell_pass(const centre_t &c) {
       float offsetHz = ((float)cc.khz - (float)T * 1000.0f) * 1000.0f;
       float errorHz = ppm * 1e-6f * cc.khz * 1000.0f;
       int64_t t0 = now_us();
-      int n = lteFindPolled(smp, offsetHz, errorHz, (float)within, found, stop_cb, nullptr, true);
+      int n = lteSearch(smp, offsetHz, errorHz, (float)within, found, options);
       findUs += now_us() - t0;
       for (int i = 0; i < n; i++) record(cc, found[i], at);
       if (pending != BUTTON_NONE) return false;
     }
   }
   console_logf("TIMING find=%lld ms", (long long)(findUs / 1000));
-  return true;
+  return aim_cells(cells, ncells, T, false) && read_networks(cells, ncells, T, false);
 }
 
 void end_round() {
@@ -496,7 +701,9 @@ void handle_key(button_t key) {
   switch (key) {
     case BUTTON_UP:
     case BUTTON_DOWN:
-      ui_toggle_page();
+      ui_step_page(page_request >= 0 ? page_request - (int)ui_page() : key == BUTTON_UP ? -1 : 1);
+      page_request = -1;
+      console_logf("PAGE %d", (int)ui_page() + 1);
       ui_redraw();
       break;
     case BUTTON_OK:
@@ -523,6 +730,9 @@ bool scan_init(void) {
   gain = receiver_gain_max() * 3 / 4;
   receiver_gain_manual(gain);
   reset_city();
+  if (!modes_begin()) return false;
+  if (!networkBegin()) console_logf("WARN no memory to read networks");
+  console_logf("HEAP free=%u after setup", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
   return true;
 }
 
@@ -548,6 +758,19 @@ void scan_run(void) {
       console_logf("IDLE 60 minutes, back to passport-os");
       log_flush();
       esp_restart();
+    }
+    static scan_page_t shown = PAGE_COMPARE;
+    const scan_page_t page = ui_page();
+    const bool fresh = page != shown;
+    shown = page;
+    if (page >= PAGE_NR) {
+      // The cells of the other pages go stale meanwhile, and are dropped as usual afterwards.
+      if (page == PAGE_NR) modes_nr(fresh);
+      else if (page == PAGE_STARLINK) modes_starlink(fresh);
+      else if (page == PAGE_PHONES) modes_phones(fresh);
+      else modes_test(fresh);
+      need_strength = true;
+      continue;
     }
     if (need_strength) {
       need_strength = false;
@@ -576,18 +799,34 @@ unsigned scan_saved(void) { return tlog_ok ? tlog.valid : 0; }
 
 int scan_cells(scan_cell_t *out, int max) {
   // Confirmed cells only, lowest frequency first.
-  cell_t sorted[MAX_CELLS];
+  uint8_t sorted[MAX_CELLS];
   int n = 0;
   for (int i = 0; i < ncells; i++)
-    if (cells[i].confirmed) sorted[n++] = cells[i];
-  std::sort(sorted, sorted + n, [](const cell_t &a, const cell_t &b) {
-    return a.khz != b.khz ? a.khz < b.khz : a.id < b.id;
+    if (cells[i].confirmed) sorted[n++] = (uint8_t)i;
+  std::sort(sorted, sorted + n, [](int a, int b) {
+    return cells[a].khz != cells[b].khz ? cells[a].khz < cells[b].khz : cells[a].id < cells[b].id;
   });
   int64_t now = now_us();
   int count = std::min(n, max);
   for (int i = 0; i < count; i++)
-    out[i] = {sorted[i].carrier, sorted[i].khz / 1000.0f, sorted[i].id, sorted[i].snr, sorted[i].hits,
-              (int)((now - sorted[i].last_us) / 1000000)};
+  {
+    const cell_t &c = cells[sorted[i]];
+    out[i] = {};
+    out[i].carrier = c.carrier;
+    out[i].mhz = c.khz / 1000.0f;
+    out[i].id = c.id;
+    out[i].snr = c.snr;
+    out[i].hits = c.hits;
+    out[i].age_s = (int)((now - c.last_us) / 1000000);
+    out[i].width_mhz = c.info.mhz;
+    out[i].ports = c.info.mhz > 0 ? c.info.ports : 0;
+    out[i].net_count = c.net_count;
+    for (int k = 0; k < 2; k++) out[i].net[k] = {c.net[k].country, c.net[k].network, c.net[k].digits};
+    out[i].area = c.area;
+    out[i].tower = c.number >> 8;
+    out[i].sector = c.number & 255;
+    out[i].trying = still_trying(c);
+  }
   return count;
 }
 

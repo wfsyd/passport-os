@@ -40,11 +40,18 @@ bool lteBegin();
 // to either side. Returns how many of the 3 sync groups held a cell, strongest first.
 int lteFind(const uint32_t *samples, float offsetHz, float errorHz, float withinHz, LteCell found[3]);
 
-// As lteFind, but asks stop() between the steps (each root, each search shift). When it returns
-// true the search ends early and the cells found so far are returned.
-//
-// eager is the scanner's way: looser limits, which catch three times as many weak cells (at -6 dB)
-// but give a false one in about 400 looks, so the caller must see a cell twice, in step; and no
-// broadcast, which is still in software floats and slow on the ESP32-C3.
-int lteFindPolled(const uint32_t *samples, float offsetHz, float errorHz, float withinHz, LteCell found[3],
-                  bool (*stop)(void *), void *context, bool eager);
+static const int LTE_NONE = -1, LTE_ANY = -2;
+
+struct LteOptions {
+  // Asked between the steps (each root, each search shift). When it returns true the search ends early
+  // and the cells found so far are returned.
+  bool (*stop)(void *) = nullptr;
+  void *context = nullptr;
+  // Looser limits, which catch three times as many weak cells (at -6 dB) but give a false one in about
+  // 400 looks, so the caller must see a cell twice, in step.
+  bool eager = false;
+  bool tdd = false;                         // band 40: the two signals are three symbols apart
+  int broadcast = LTE_NONE;                 // read the broadcast of this cell ID, or LTE_ANY
+};
+// As lteFind, which reads every broadcast, but with a choice. Overwrites the scratch bank only.
+int lteSearch(const uint32_t *samples, float offsetHz, float errorHz, float withinHz, LteCell found[3], const LteOptions &o);

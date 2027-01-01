@@ -18,6 +18,14 @@ extern "C" {
 #define TOWERLOG_VERSION 1
 #define TOWERLOG_TYPE_CELL 1
 #define TOWERLOG_TYPE_STRENGTH 2
+// These reuse the fields, as tools/tower_log.py decodes them:
+#define TOWERLOG_TYPE_NETWORK 3    // busy: 505-xx; hits: area; level_x10, snr_x10: the cell number's halves
+#define TOWERLOG_TYPE_WIDTH 4      // level_x10: channel width; hits: antennas
+#define TOWERLOG_TYPE_NR 5         // a 5G cell, as type 1
+#define TOWERLOG_TYPE_SKY 6        // a cell on Starlink's channels; snr_x10: shift in units of 10 Hz; busy: 505-xx
+#define TOWERLOG_TYPE_PHONES 7     // busy: share of time; level_x10: latest burst; hits: phones at once
+#define TOWERLOG_TYPE_TEST 8       // busy: scan_tuned_t, 255 about to try; hits: repeating cells
+#define TOWERLOG_TYPE_TEST_CELL 9  // a repeating cell in the test, as type 1
 #define TOWERLOG_NO_ID 0xFFFF
 #define TOWERLOG_NO_SNR 0x7FFF
 #define TOWERLOG_NO_BUSY 255

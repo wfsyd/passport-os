@@ -2,9 +2,18 @@
 
 Receive-only. It tunes the radio, reads the synchronisation signals that every LTE tower sends so
 phones can lock on, and shows which cells it hears and how strong each block of frequencies is. It transmits
-nothing and joins no network. Pages: **Frequencies** (each carrier's licensed blocks: range,
-strength bar, dB above the noise floor, busy share and 4G cells heard) and **4G cells** (each
-carrier's cells: MHz, cell ID, SNR, age).
+nothing and joins no network. UP and DOWN step through eight pages:
+
+1. **Compare**: one summary for each carrier.
+2. **Frequencies**: each carrier's licensed blocks, with strength, busy share and 4G cells heard.
+3. **4G cells**: MHz, cell ID, channel width, antennas, SNR, age.
+4. **Networks**: whose each 4G cell is, with its area and tower number, read from the cell itself.
+5. **5G cells**: those with 15 kHz spacing, in the same blocks as 4G.
+6. **Starlink**: the level of its phone service's two channels, and a list of passes.
+7. **Phones nearby**: how busy phones are on each carrier. It sees that something sends, not who or what.
+8. **Test**: every block the carriers hold, from 700 to 3500 MHz: can this radio really tune there?
+
+The first four share one scan. The others listen in their own way, only while they are shown.
 Every confirmed cell and each block's strength is also saved to a ring in the `towerlog`
 partition (see "Saved log"), and the header shows how many records are saved.
 
@@ -13,7 +22,8 @@ any reset (crash, power cut, OK button, 60 minutes without a key) boots passport
 The scanner never writes, initialises or erases NVS, SPIFFS or any partition except `otadata` and
 `towerlog`.
 
-**Status:** builds with ESP-IDF v6.2, the host tests pass, and it ran on a Passport on 1 January 2027 (see "Device results").
+**Status:** builds with ESP-IDF v6.2 and the host tests pass. An earlier version, with pages 2 and 3 only, ran on a
+Passport on 1 January 2027 (see "Device results"). Pages 1 and 4 to 8 have run only on a computer, in `test/scanner_sim.cpp`.
 Treat every device behaviour below as unverified until it has been seen on the badge.
 
 ## Licences and credits
@@ -23,9 +33,12 @@ All code here is GPL-3.0 (see `LICENSE`). The parts taken from other projects ke
 - **ESP-SDR** (https://github.com/ESPARGOS/esp-sdr), GPL-3.0, commit 1e8715f: the ESP32-C3 capture
   path (`components/receiver/receiver.c`, `sram_guard.ld`), and the PHY hooks in
   `rx_recalibration.{c,h}`, `rx_calibration_state.c`, `rx_gain_verify.c`, `rx_gain_force.h`, `rx_lo.h`.
-  The register sequence, reserved bank, critical section and tuning are unchanged.
+  The register sequence and reserved bank are unchanged. Changed: the wait for a set time is part of the
+  critical section, a 40 MS/s rate, and the divided LO from 1804 MHz and not 1842.
 - **tower-compare** (https://github.com/justinmclean/esp32-tower-compare), GPL-3.0: the cell finder
-  (`components/lte/lte.{h,cpp}`), the Australian licence table (`main/places.h`), the integer FFT and
+  (`components/lte/lte.{h,cpp}`), the network reader (`network.{h,cpp}`) and the 5G finder (`nr.{h,cpp}`), all
+  rewritten in integers and for 64 KB of working memory; `main/starlink.h` and `main/phones.{h,cpp}`; the
+  logic of its pages (`main/scan_modes.cpp`); the Australian licence table (`main/places.h`), the integer FFT and
   DC tracker (`main/spectrum*`), and the noise and percentile method of its strength measure.
   The originals are in `test/reference/` so the tests can run them.
 - **passport-os** (`components/bsp`), MIT, Copyright (c) 2026 FoloToy: the ST7789 initialisation
@@ -41,19 +54,21 @@ All code here is GPL-3.0 (see `LICENSE`). The parts taken from other projects ke
 | --- | --- |
 | `main/main.cpp` | `app_main`: blank `otadata` first, start the console, buttons, screen, radio |
 | `main/scan.cpp` | strength sweeps, cell passes, crystal learning, alias rejection, round loop, keys |
-| `main/ui.cpp` | the two pages, drawn line by line |
+| `main/scan_modes.cpp` | the 5G, Starlink, phones and test pages |
+| `main/tuned.h` | did the radio tune where it was told? |
+| `main/ui.cpp` | the pages, drawn line by line |
 | `main/console.c` | USB Serial/JTAG log lines, the keys u, d, o and l; the dump waits for the buffer, bounded |
 | `main/busy.c` | busy share of a block, from the survey (tower-compare's Activity, see "Busy") |
 | `main/towerlog.c` | the saved-log ring: 32-byte records, CRC-16, pure C, no ESP-IDF |
 | `main/towerlog_flash.c` | the only code that calls esp_partition, and only for `towerlog` |
 | `tools/tower_log.py` | decodes a `towerlog` dump to CSV (stdlib only) |
 | `components/receiver` | C3 snapshot engine: 16 MS/s, 16380 samples per snapshot, into 0x3fcb0000 |
-| `components/lte` | cell finder; scratch bank use; `lteFindPolled` asks for key presses between steps |
+| `components/lte` | cell finder; scratch bank use; `lteSearch` asks for key presses between steps |
 | `components/display` | ST7789 through esp_lcd, strip drawing |
 | `components/buttons` | ADC oneshot with calibration, debounce, ignore a key held at start |
 | `scripts/gen_lte_tables.py` | writes `components/lte/lte_tables.h` (twiddles, bit reversal, PSS replicas) |
 | `scripts/gen_font.py` | writes `components/display/font_mono.c` |
-| `test/` | host tests: LTE (original cases, recorded cells, reference vs scanner), ring, busy, round trip |
+| `test/` | host tests: LTE (original cases, simulated cells, reference vs scanner), networks, 5G, Starlink, phones, ring, busy, round trip, and `scanner_sim.cpp`: the whole scanner against a made-up radio |
 | `partitions.csv` | passport-os table plus `otadata` (0x620000), `towerlog` (0x622000, 0xE000) and `towers` (0x630000, 0xD0000) |
 
 ## Build and test
@@ -88,16 +103,15 @@ Regenerate the tables only if their inputs change:
 - Heap: about 110 KB above 0x3fcc0000. The strength table (7 KB) and the display strip (15 KB, DMA)
   are allocated once at start.
 
-Measured from the build (ESP-IDF v6.2, `-O2`): `towers.bin` 806,976 bytes (0xC5040; limit 0xD0000 =
-851,968); `_iram_end` 0x40390200 (limit 0x403a0000); `_data_end` 0x3fc937a7; `_bss_end` 0x3fc9e0e8;
-static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. The survey codes
-(51 x 120 bytes, 6,120) is heap; the ring's RAM queue (32 records) is static.
+Measured from the build (ESP-IDF v6.2, `-Os`, with `-O2` for the decoders and the loop): `towers.bin` 688,352
+bytes (0xA80E0; limit 0xD0000 = 851,968); `_bss_end` 0x3fc99230, 28 KB below 0x3fca0000. The heap also holds the
+5G replicas (15 KB), a network message in parts (7 KB) and the spectra of pages 5 to 8 (6 KB).
 
 ## Behaviour
 
-- UP and DOWN switch the page, OK restarts into passport-os. The carrier names and the blocks to
+- UP and DOWN step through the pages, OK restarts into passport-os. The carrier names and the blocks to
   visit come from the Sydney/Melbourne licence list; console key `c` moves to another city's list.
-  Console keys `u`, `d`, `o` do the same. Log lines go to the USB Serial/JTAG console with zero
+  Console keys `u`, `d`, `o` do the same as the buttons, and `1` to `8` go to a page. Log lines go to the USB Serial/JTAG console with zero
   timeouts, so they are dropped, never waited for, when no PC is attached.
 - Log lines: `STRENGTH <carrier> <dB> <MHz>`, `CELL <carrier> <MHz> <ID> snr=<dB> hits=<n>`,
   `TIMING find=<ms> ms`, `HEAP free=<n> min=<n>` (once per round), `NOISE`, `ROUND`, `OVERLOAD`,
@@ -114,7 +128,14 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
   of the tuned frequency is searched, with looser limits than tower-compare's (see `lte.h`). A cell
   is shown after two hits within 10 s, or three further apart, with the same ID on the same centre
   and sync pairs a whole number of 5 ms periods apart. That keeps the looser limits' false hits out.
+- Width, antennas and network: once a cell is confirmed, snapshots are aimed at its frames, whose timing is then known
+  to a few microseconds. Width and antennas come from the broadcast at the start of a frame (8 tries a visit, 64 in
+  all), the network from a message in the middle of every other one (3 a visit, 24 in all). Both have checksums.
 - Strength is measured again every 30 s, between centres.
+- 5G: 27 snapshots cover the 20 ms between sync signals, for each 10 MHz or so of every block at 3 dB or more.
+- Starlink: levels at 40 MS/s, then a search within 60 kHz, as satellites move. Telstra's towers use the same
+  block in Sydney: a cell is Starlink's only if its network reads 505-11.
+- Phones: six snapshots on each of seven hops, at 40 MS/s and a fixed middle gain.
 - Crystal: starts at -27 ppm (the hint); the median of the residual over the last 16 confirmed cells
   is used. The search is +-8 kHz. After two rounds with nothing confirmed, alternate rounds search
   +-45 kHz.
@@ -125,10 +146,26 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
   line waits up to 200 ms for the USB buffer and the whole dump is bounded at 60 s, so a PC that
   stops reading cannot hang the scanner. The dump is run between captures, never during one.
 
+## The test of every frequency
+
+Strength alone proves nothing: a radio that did not follow still hears something. For each block the page shows:
+
+- **cell N** (green): a repeating 4G cell was decoded there, and again from two other tunings, which puts it at that
+  frequency. This is the proof.
+- **likely** (yellow): the 40 MHz crystal's faint line on multiples of 40 MHz moved as it should between two tunings.
+- **no sign** (red): no such line, though it was seen at two or more of 1840, 2160 and 2640 MHz, which work.
+- **unproven** (grey): nothing to tell by.
+
+Each visit measures the level, looks for the line and searches 30 of the block's possible channel centres
+(multiples of 100 kHz) with the strict limits. Half of the visits go to 1805-1820 and 2300 MHz, which are the
+likeliest to be new. 3500 MHz is 5G only, in a form this decoder can't read, so only its level and the line are
+tried. The radio is known to work from 1842 to 2750 MHz. ESP-SDR accepts other frequencies without a promise.
+Carriers are from ACMA's public pages; `?` marks blocks whose holder was not found.
+
 ## Saved log
 
 - Partition `towerlog` (0x622000, 0xE000): 14 sectors of 4 KB, 1792 slots of 32 bytes, used as a ring.
-- Record (little-endian): magic 0x54, version 1, type (1 cell, 2 strength), city index, seq (u32),
+- Record (little-endian): magic 0x54, version 1, type (1 cell, 2 strength, and 3 to 9 as `main/towerlog.h` lists), city index, seq (u32),
   unix time (u32, 0 if the clock was never set), uptime seconds (u32), kHz (u32), cell ID (u16,
   0xFFFF for strength), SNR x10 (i16, 0x7FFF if none), level x10 (i16: cell peak dBFS, or strength
   dB above noise), carrier (u8), busy percent (u8, 255 unknown), hits (u16), CRC-16/CCITT-FALSE over
@@ -181,7 +218,9 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 - Saved log (requested as a ring of fixed records) is in `towerlog`; the partition is the one
   addition to the specification's partition table, and the scanner writes only that and `otadata`.
 - The cells page shows as many rows as fit (14); the table keeps 24 cells, including pending ones.
-- `lteFind` keeps its original signature; `lteFindPolled` is added for the key checks.
+- `lteFind` keeps its original signature; `lteSearch` adds the key checks, looser limits and TDD.
+- Left out of tower-compare: its city button, screenshots (there is no picture in memory to send), the SD card (the
+  saved log stands in, and `tower_log.py --sky` writes what its `starlink_orbits.py` reads) and touch.
 - tower-compare's `replicaEnergy` is set per root in its loop but used after it, so only the last
   root's value is used for all three. That quirk is kept, so the results match the original.
 
@@ -205,8 +244,7 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 1. The radio must start with no NVS (`CONFIG_ESP_WIFI_NVS_ENABLED=n`,
    `CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n`). Look for `tuned ... gain max` and a first
    `STRENGTH` line; if the radio does not start the screen shows "Radio not started".
-2. Static DRAM headroom is only 8 KB. The heap below 0x3fca0000 is about 8 KB, and the rest of the
-   heap starts at 0x3fcc0000. The display strip (15 KB, DMA) and the strength table (7 KB) are
+2. The heap below 0x3fca0000 is about 28 KB, and the rest starts at 0x3fcc0000. The display strip (15 KB, DMA) and the strength table (7 KB) are
    allocated once at start; check that both succeed (a failed strip leaves the screen blank).
 3. `lteFind` runs in integers, as the C3 has no FPU. `TIMING find=` shows the cost. Each cell pass
    may take seconds; the page updates between them.

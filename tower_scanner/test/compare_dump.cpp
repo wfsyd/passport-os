@@ -1,4 +1,4 @@
-// Prints every lteFind result on the recorded snapshots, for diffing two builds (test/Makefile
+// Prints every lteFind result on the simulated snapshots, for diffing two builds (test/Makefile
 // runs it against the reference lte.cpp and the scanner's). Also prints the synthetic ramp and
 // the empty snapshot, which exercise the PSS/SSS limits.
 #include <cstdio>
