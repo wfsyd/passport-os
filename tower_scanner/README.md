@@ -112,8 +112,8 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
 - Cells: for each listed centre (block middles, the licence-list kHz values, and Sydney's 1835.3 and
   1845.3 MHz), 40 snapshots spread over the 5 ms sync period. Each candidate carrier within 5.5 MHz
   of the tuned frequency is searched, with looser limits than tower-compare's (see `lte.h`). A cell
-  is shown after two hits with the same ID on the same centre whose sync pairs are a whole number
-  of 5 ms periods apart, which is what keeps the looser limits' false hits out.
+  is shown after two hits within 10 s, or three further apart, with the same ID on the same centre
+  and sync pairs a whole number of 5 ms periods apart. That keeps the looser limits' false hits out.
 - Strength is measured again every 30 s, between centres.
 - Crystal: starts at -27 ppm (the hint); the median of the residual over the last 16 confirmed cells
   is used. The search is +-8 kHz. After two rounds with nothing confirmed, alternate rounds search
@@ -193,7 +193,9 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 - One 4G cell was confirmed (ID 71 at 2659.8 MHz), in two of the scans. The last scan confirmed none.
   The PC decoder found five in earlier captures from the same badge, from far more snapshots.
 - Those scans decoded in software floats: 1.5 s per snapshot and carrier, 4 to 7 minutes a round.
-  The decoder is integer since; its speed on the badge is on the `TIMING` lines.
+  The decoder is integer since: 61 ms on the badge, 68 s a round. In 10 minutes at the same place it
+  confirmed cells 124 and 55 (2165.0 MHz) and 71 (2659.8 MHz), and two doubtful ones, 374 and 335,
+  under the two-hit rule used then.
 
 ## Risks to check on the device
 
@@ -203,7 +205,7 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 2. Static DRAM headroom is only 8 KB. The heap below 0x3fca0000 is about 8 KB, and the rest of the
    heap starts at 0x3fcc0000. The display strip (15 KB, DMA) and the strength table (7 KB) are
    allocated once at start; check that both succeed (a failed strip leaves the screen blank).
-3. `lteFind` runs in soft-float on the C3 with no FPU. `TIMING find=` shows the cost. Each cell pass
+3. `lteFind` runs in integers, as the C3 has no FPU. `TIMING find=` shows the cost. Each cell pass
    may take seconds; the page updates between them.
 4. Button reads are interleaved with display transfers. If the ADC drifts during SPI traffic, keys
    may be missed; the UI only reads between transfers.

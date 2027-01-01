@@ -38,6 +38,8 @@ const float SPAN_MHZ = 7.5f;                  // half the 16 MHz span, with the 
 const float CANDIDATE_MHZ = 5.5f;             // only carriers this close to the tuned frequency
 const int PASS_SNAPS = 40;                    // snapshots per centre, spread over the 5 ms sync period
 const int64_t STRENGTH_EVERY_US = 30LL * 1000000LL;   // strength sweeps, between centres
+const int64_t CLOSE_US = 10LL * 1000000LL;     // two hits this close confirm a cell; otherwise three
+const int64_t PENDING_US = 240LL * 1000000LL;  // a cell not confirmed is dropped after about 3 rounds
 const float SYNC_US = 5000, SYNC_SLACK_US = 6;        // every cell sends its sync pair every 5 ms
 const int64_t IDLE_US = 3600LL * 1000000LL;   // back to passport-os after 60 minutes with no key
 const int64_t EXPIRE_US = 900LL * 1000000LL;  // a cell not heard for 15 minutes is dropped
@@ -46,7 +48,7 @@ const int MAX_BLOCKS = SCAN_MAX_BLOCKS;
 const int MAX_PPM = 16;
 
 struct centre_t { uint32_t khz; int carrier; };
-struct cell_t { int carrier; uint32_t khz; int id; float snr, peak; int hits; int64_t last_us, logged_us, sync_us; };
+struct cell_t { int carrier; uint32_t khz; int id; float snr, peak; int hits; bool confirmed; int64_t last_us, logged_us, sync_us; };
 
 int city = 1;                                 // PLACES[1] is Syd/Melb, as the app starts there
 centre_t centres[MAX_CENTRES];
@@ -63,7 +65,8 @@ towerlog_rec_t logq[LOG_QUEUE];
 int logq_n;
 bool dump_request, city_request;
 float noise_db;
-cell_t cells[SCAN_MAX_CELLS];
+const int MAX_CELLS = 48;                     // confirmed and not; the screen shows SCAN_MAX_CELLS
+cell_t cells[MAX_CELLS];
 int ncells;
 float ppm_hist[MAX_PPM];
 int nppm;
@@ -368,7 +371,7 @@ void record(const centre_t &c, const LteCell &f, int64_t when) {
     if (cells[i].khz == c.khz && cells[i].id == f.id) hit = i;
   if (hit >= 0 && !in_step(cells[hit].sync_us, sync)) {
     // One of the two is false. A confirmed cell stands; a single hit gives way to the newer one.
-    if (cells[hit].hits >= 2) return;
+    if (cells[hit].confirmed) return;
     remove_cell(hit);
     hit = -1;
   }
@@ -377,29 +380,32 @@ void record(const centre_t &c, const LteCell &f, int64_t when) {
   for (int i = 0; i < ncells; i++)
     if (cells[i].khz == c.khz && cells[i].id == f.id) hit = i;
   if (hit < 0) {
-    if (ncells == SCAN_MAX_CELLS) {
+    if (ncells == MAX_CELLS) {
       // Evict a pending cell first, then the one not heard for longest.
       int victim = 0;
       for (int i = 1; i < ncells; i++) {
-        bool pendI = cells[i].hits < 2, pendV = cells[victim].hits < 2;
+        bool pendI = !cells[i].confirmed, pendV = !cells[victim].confirmed;
         if (pendI != pendV ? pendI : cells[i].last_us < cells[victim].last_us) victim = i;
       }
       remove_cell(victim);
     }
     hit = ncells++;
-    cells[hit] = {c.carrier, c.khz, f.id, f.snr, f.dbfs, 0, when, 0, sync};
+    cells[hit] = {c.carrier, c.khz, f.id, f.snr, f.dbfs, 0, false, when, 0, sync};
   }
   cell_t &e = cells[hit];
+  // The limit on the timing grows with the gap, so hits far apart say less: then it takes three.
+  const bool close = e.hits > 0 && when - e.last_us <= CLOSE_US;
   e.hits++;
   e.snr = f.snr;
   e.peak = std::max(e.peak, f.dbfs);
   e.last_us = when;
   e.sync_us = sync;
-  if (e.hits == 2) {
+  if (!e.confirmed && (close || e.hits >= 3)) {
+    e.confirmed = true;
     confirmed_round = true;
     log_cell(e, when);
   }
-  if (e.hits >= 2) {
+  if (e.confirmed) {
     // Learn the crystal from confirmed cells: the residual offset over the carrier frequency.
     float sample = f.offsetHz / (c.khz * 1000.0f) * 1e6f;
     if (nppm == MAX_PPM) {
@@ -413,7 +419,7 @@ void record(const centre_t &c, const LteCell &f, int64_t when) {
 
 void expire(int64_t when) {
   for (int i = 0; i < ncells;)
-    if (when - cells[i].last_us > EXPIRE_US) remove_cell(i);
+    if (when - cells[i].last_us > (cells[i].confirmed ? EXPIRE_US : PENDING_US)) remove_cell(i);
     else i++;
 }
 
@@ -462,11 +468,14 @@ void end_round() {
   int64_t now = now_us();
   expire(now);
   for (int i = 0; i < ncells; i++)
-    if (cells[i].hits >= 2 && now - cells[i].logged_us >= LOG_EVERY_US) log_cell(cells[i], now);
+    if (cells[i].confirmed && now - cells[i].logged_us >= LOG_EVERY_US) log_cell(cells[i], now);
   size_t freeNow = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   size_t freeMin = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
   console_logf("HEAP free=%u min=%u", (unsigned)freeNow, (unsigned)freeMin);
-  console_logf("ROUND %u crystal %.2f ppm, %d cells, quiet %d", round_no, ppm, ncells, rounds_quiet);
+  int sure = 0;
+  for (int i = 0; i < ncells; i++) sure += cells[i].confirmed;
+  console_logf("ROUND %u crystal %.2f ppm, %d cells, %d unconfirmed, quiet %d", round_no, ppm, sure, ncells - sure,
+               rounds_quiet);
 }
 
 void reset_city() {
@@ -567,10 +576,10 @@ unsigned scan_saved(void) { return tlog_ok ? tlog.valid : 0; }
 
 int scan_cells(scan_cell_t *out, int max) {
   // Confirmed cells only, lowest frequency first.
-  cell_t sorted[SCAN_MAX_CELLS];
+  cell_t sorted[MAX_CELLS];
   int n = 0;
   for (int i = 0; i < ncells; i++)
-    if (cells[i].hits >= 2) sorted[n++] = cells[i];
+    if (cells[i].confirmed) sorted[n++] = cells[i];
   std::sort(sorted, sorted + n, [](const cell_t &a, const cell_t &b) {
     return a.khz != b.khz ? a.khz < b.khz : a.id < b.id;
   });
@@ -590,7 +599,7 @@ int scan_blocks(scan_block_t *out, int max) {
     out[i] = {b.carrier, b.band, b.from, b.to, block_known[i], block_db[i], block_busy[i], 0};
   }
   for (int c = 0; c < ncells; c++) {
-    int i = cells[c].hits >= 2 ? block_of(cells[c].khz) : -1;
+    int i = cells[c].confirmed ? block_of(cells[c].khz) : -1;
     if (i >= 0 && i < count) out[i].cells++;
   }
   return count;
