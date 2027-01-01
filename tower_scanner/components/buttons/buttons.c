@@ -13,6 +13,7 @@
 #define BTN_ADC_CHANNEL ADC_CHANNEL_0    /* GPIO0 */
 #define BTN_ATTEN       ADC_ATTEN_DB_12
 #define DEBOUNCE_US     15000
+#define DEBOUNCE_READS  4     /* polls can be far apart during decoding: time alone is not enough */
 
 /* {min_mV, max_mV} per key, in the order UP, DOWN, OK: bsp_pins.h BSP_BTN_MV_TABLE. */
 static const uint16_t BTN_MV[3][2] = {{0, 150}, {150, 450}, {450, 1000}};
@@ -21,6 +22,7 @@ static adc_oneshot_unit_handle_t adc;
 static adc_cali_handle_t cali;
 static button_t stable = BUTTON_NONE, candidate = BUTTON_NONE;
 static int64_t candidate_since;
+static int candidate_reads;
 static bool armed, reported;
 
 int buttons_read_mv(void) {
@@ -58,7 +60,8 @@ button_t buttons_poll(void) {
   if (key != candidate) {
     candidate = key;
     candidate_since = now;
-  } else if (key != stable && now - candidate_since >= DEBOUNCE_US) {
+    candidate_reads = 1;
+  } else if (++candidate_reads >= DEBOUNCE_READS && key != stable && now - candidate_since >= DEBOUNCE_US) {
     stable = key;
     reported = false;
   }

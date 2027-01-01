@@ -91,6 +91,7 @@ bool poll_inputs() {
   if (pending != BUTTON_NONE) return true;
   vTaskDelay(1);                              // yield, so the idle task (and its watchdog) runs
   button_t b = buttons_poll();
+  if (b != BUTTON_NONE) console_logf("KEY %d pressed, %d mV", (int)b, buttons_read_mv());
   if (b == BUTTON_NONE) {
     int c = console_getc();
     if (c == 'u' || c == 'U') b = BUTTON_UP;
