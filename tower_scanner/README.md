@@ -1,10 +1,11 @@
 # Towers: LTE cell and carrier strength scanner (ESP32-C3)
 
 Receive-only. It tunes the radio, reads the synchronisation signals that every LTE tower sends so
-phones can lock on, and shows which cells it hears and how strong each carrier is. It transmits
-nothing and joins no network. Pages: **Strength** (Telstra, Optus, Vodafone, with dB above the
-noise floor, the best MHz and its busy share) and **4G cells** (carrier, MHz, cell ID, SNR, age).
-Every confirmed cell and each carrier's strength is also saved to a ring in the `towerlog`
+phones can lock on, and shows which cells it hears and how strong each block of frequencies is. It transmits
+nothing and joins no network. Pages: **Frequencies** (one row per licensed block, grouped by band:
+range, strength bar, dB above the noise floor, busy share and 4G cells heard, in the carrier's
+colour) and **4G cells** (MHz, cell ID, SNR, age, lowest frequency first).
+Every confirmed cell and each block's strength is also saved to a ring in the `towerlog`
 partition (see "Saved log"), and the header shows how many records are saved.
 
 This is a separate image (`towers`) for the passport-os badge. It blanks `otadata` first thing, so
@@ -94,18 +95,19 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
 
 ## Behaviour
 
-- Start on Syd/Melb. DOWN cycles the city, UP toggles the page, OK restarts into passport-os.
+- UP and DOWN switch the page, OK restarts into passport-os. The carrier names and the blocks to
+  visit come from the Sydney/Melbourne licence list; console key `c` moves to another city's list.
   Console keys `u`, `d`, `o` do the same. Log lines go to the USB Serial/JTAG console with zero
   timeouts, so they are dropped, never waited for, when no PC is attached.
 - Log lines: `STRENGTH <carrier> <dB> <MHz>`, `CELL <carrier> <MHz> <ID> snr=<dB> hits=<n>`,
   `TIMING find=<ms> ms`, `HEAP free=<n> min=<n>` (once per round), `NOISE`, `ROUND`, `OVERLOAD`,
   `IDLE`, `START`.
-- Strength: for each block of the city, tune to its middle, take 8 snapshots at a fixed manual gain
+- Strength: for each licensed block, tune to its middle, take 8 snapshots at a fixed manual gain
   (three quarters of the PHY maximum, reduced only on overload), and use the 90th percentile of
   each 312.5 kHz column over time, averaged as power. Noise is the lower of the medians at 2230,
   2265 and 2720 MHz, as tower-compare measures it.
-- Busy: see "Busy" below. `busy=` on the STRENGTH line and `busy N%` on the Strength page are the
-  best block's figure; `busy=na` or `busy n/a` when the block is too weak to tell.
+- Busy: see "Busy" below. `busy=` on the STRENGTH line and the busy column are the
+  block's figure; `busy=na` or `-` when the block is too weak to tell.
 - Saved log: see below. `saved N` on both pages is the number of valid records in the ring.
 - Cells: for each listed centre (block middles, the licence-list kHz values, and Sydney's 1835.3 and
   1845.3 MHz), 12 snapshots spread over the 5 ms sync period. Each candidate carrier within 5.5 MHz
@@ -130,7 +132,7 @@ static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. 
   dB above noise), carrier (u8), busy percent (u8, 255 unknown), hits (u16), CRC-16/CCITT-FALSE over
   the first 30 bytes (u16).
 - A cell is logged when first confirmed (two hits), then again at most every 5 minutes while it is
-  still heard. A carrier's strength is logged at most every 5 minutes.
+  still heard. Each block's strength is logged at most every 5 minutes.
 - Records are queued while a capture runs and written between captures (and before any restart).
 - Ring: the oldest sector is erased when a write enters it. On start the newest valid sequence is
   found, so torn or blank records are skipped. A partition with garbage and no valid record is erased

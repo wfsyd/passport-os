@@ -1,4 +1,4 @@
-// Screen pages: "Strength" and "4G cells". Drawn between captures only (the SPI bus is quiet then).
+// Screen pages: "Frequencies" and "4G cells". Drawn between captures only (the SPI bus is quiet then).
 #pragma once
 #ifdef __cplusplus
 extern "C" {

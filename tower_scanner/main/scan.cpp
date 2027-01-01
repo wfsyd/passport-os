@@ -41,7 +41,7 @@ const int PASS_CENTRES = 3;                   // centres per cell pass, between 
 const int64_t IDLE_US = 3600LL * 1000000LL;   // back to passport-os after 60 minutes with no key
 const int64_t EXPIRE_US = 900LL * 1000000LL;  // a cell not heard for 15 minutes is dropped
 const int MAX_CENTRES = 64;
-const int MAX_BLOCKS = 16;
+const int MAX_BLOCKS = SCAN_MAX_BLOCKS;
 const int MAX_PPM = 16;
 
 struct centre_t { uint32_t khz; int carrier; };
@@ -52,14 +52,15 @@ centre_t centres[MAX_CENTRES];
 int ncentres;
 uint8_t *codes;                               // BUSY_COLUMNS x BUSY_CELLS, see busy.h
 uint32_t power[SPECTRUM_BINS];
-scan_strength_t strength[SCAN_CARRIERS];
+bool block_known[MAX_BLOCKS];
+float block_db[MAX_BLOCKS];                   // dB above noise, the last survey of each block
 int block_busy[MAX_BLOCKS];                   // percent, the last survey of each block; -1 unknown
-int64_t strength_logged_us[SCAN_CARRIERS] = {-1, -1, -1};
+int64_t strength_logged_us = -1;
 towerlog_t tlog;
 bool tlog_ok;
 towerlog_rec_t logq[LOG_QUEUE];
 int logq_n;
-bool dump_request;
+bool dump_request, city_request;
 float noise_db;
 cell_t cells[SCAN_MAX_CELLS];
 int ncells;
@@ -86,7 +87,8 @@ void wait_ms(unsigned ms) {
 
 const char *carrier_name(int c) { return CARRIER_NAMES[c]; }
 
-// Keys: the three buttons, or the console letters u, d and o (a PC at the USB port).
+// Keys: the three buttons, or the console letters u, d and o (a PC at the USB port). The console
+// letter c moves to the next city's licence list, which only the PC needs.
 bool poll_inputs() {
   if (pending != BUTTON_NONE) return true;
   vTaskDelay(1);                              // yield, so the idle task (and its watchdog) runs
@@ -98,6 +100,7 @@ bool poll_inputs() {
     else if (c == 'd' || c == 'D') b = BUTTON_DOWN;
     else if (c == 'o' || c == 'O') b = BUTTON_OK;
     else if (c == 'l' || c == 'L') dump_request = true;      // run by scan_run, between captures
+    else if (c == 'c' || c == 'C') city_request = true;
   }
   if (b != BUTTON_NONE) {
     pending = b;
@@ -279,41 +282,27 @@ bool strength_sweep() {
   set_progress("strength: noise");
   if (!measure_noise()) return false;
   const Place &p = PLACES[city];
-  for (int k = 0; k < SCAN_CARRIERS; k++) {
-    float best = -999;
-    unsigned bestMhz = 0;
-    int bestBusy = -1;
-    bool known = false;
-    for (int i = 0; i < p.count; i++) {
-      const Block &b = p.blocks[i];
-      if (b.carrier != k) continue;
-      unsigned mhz = (unsigned)lroundf((b.from + b.to) / 2.0f);
-      set_progress("strength %s %u", carrier_name(k), mhz);
-      if (!survey(mhz)) return false;
-      float from = std::max(b.from + 0.6f - (float)mhz, -SPAN_MHZ);
-      float to = std::min(b.to - 0.6f - (float)mhz, SPAN_MHZ);
-      if (from >= to) continue;
-      busy_result_t r = busy_block(codes, from, to, noise_db);
-      if (i < MAX_BLOCKS) block_busy[i] = r.busy < 0 ? -1 : (int)lroundf(r.busy * 100);
-      float level = busy_level(codes, from, to, 0.9f) - noise_db;
-      if (level > best) {
-        best = level;
-        bestMhz = mhz;
-        bestBusy = i < MAX_BLOCKS ? block_busy[i] : -1;
-      }
-      known = true;
-    }
-    strength[k] = {known, known ? best : 0.0f, bestMhz, bestBusy};
-    if (!known) continue;
-    int64_t now = now_us();
-    if (strength_logged_us[k] < 0 || now - strength_logged_us[k] >= LOG_EVERY_US) {
-      strength_logged_us[k] = now;
-      char bt[16];
-      busy_text(bt, sizeof bt, bestBusy);
-      console_logf("STRENGTH %s %.1f dB %u busy=%s", carrier_name(k), best, bestMhz, bt);
-      log_push(make_rec(TOWERLOG_TYPE_STRENGTH, k, bestMhz * 1000, TOWERLOG_NO_ID, NAN, best, bestBusy, 0));
-    }
+  // Every block is logged, at most every LOG_EVERY_US: 12 blocks fill the ring in about 12 hours.
+  bool log = strength_logged_us < 0 || now_us() - strength_logged_us >= LOG_EVERY_US;
+  for (int i = 0; i < p.count && i < MAX_BLOCKS; i++) {
+    const Block &b = p.blocks[i];
+    unsigned mhz = (unsigned)lroundf((b.from + b.to) / 2.0f);
+    set_progress("level %d/%d %u MHz", i + 1, p.count, mhz);
+    if (!survey(mhz)) return false;
+    float from = std::max(b.from + 0.6f - (float)mhz, -SPAN_MHZ);
+    float to = std::min(b.to - 0.6f - (float)mhz, SPAN_MHZ);
+    if (from >= to) continue;
+    busy_result_t r = busy_block(codes, from, to, noise_db);
+    block_busy[i] = r.busy < 0 ? -1 : (int)lroundf(r.busy * 100);
+    block_db[i] = busy_level(codes, from, to, 0.9f) - noise_db;
+    block_known[i] = true;
+    if (!log) continue;
+    char bt[16];
+    busy_text(bt, sizeof bt, block_busy[i]);
+    console_logf("STRENGTH %s %.1f dB %u busy=%s", carrier_name(b.carrier), block_db[i], mhz, bt);
+    log_push(make_rec(TOWERLOG_TYPE_STRENGTH, b.carrier, mhz * 1000, TOWERLOG_NO_ID, NAN, block_db[i], block_busy[i], 0));
   }
+  if (log) strength_logged_us = now_us();
   return true;
 }
 
@@ -462,8 +451,8 @@ void reset_city() {
   confirmed_round = false;
   cursor = 0;
   need_strength = true;
-  for (int k = 0; k < SCAN_CARRIERS; k++) strength[k] = {false, 0, 0, -1};
-  for (int i = 0; i < MAX_BLOCKS; i++) block_busy[i] = -1;
+  strength_logged_us = -1;
+  for (int i = 0; i < MAX_BLOCKS; i++) block_busy[i] = -1, block_known[i] = false;
   console_logf("CITY %s, %d centres", PLACES[city].name, ncentres);
 }
 
@@ -471,12 +460,8 @@ void reset_city() {
 void handle_key(button_t key) {
   switch (key) {
     case BUTTON_UP:
-      ui_toggle_page();
-      ui_redraw();
-      break;
     case BUTTON_DOWN:
-      city = (city + 1) % PLACE_COUNT;
-      reset_city();
+      ui_toggle_page();
       ui_redraw();
       break;
     case BUTTON_OK:
@@ -511,6 +496,12 @@ void scan_run(void) {
   for (;;) {
     poll_inputs();
     if (dump_request) dump_log();
+    if (city_request) {
+      city_request = false;
+      city = (city + 1) % PLACE_COUNT;
+      reset_city();
+      ui_redraw();
+    }
     log_flush();
     if (pending != BUTTON_NONE) {
       button_t key = pending;
@@ -554,13 +545,13 @@ const char *scan_city(void) { return PLACES[city].name; }
 unsigned scan_saved(void) { return tlog_ok ? tlog.valid : 0; }
 
 int scan_cells(scan_cell_t *out, int max) {
-  // Confirmed cells only: carrier, then frequency.
+  // Confirmed cells only, lowest frequency first.
   cell_t sorted[SCAN_MAX_CELLS];
   int n = 0;
   for (int i = 0; i < ncells; i++)
     if (cells[i].hits >= 2) sorted[n++] = cells[i];
   std::sort(sorted, sorted + n, [](const cell_t &a, const cell_t &b) {
-    return a.carrier != b.carrier ? a.carrier < b.carrier : a.khz != b.khz ? a.khz < b.khz : a.id < b.id;
+    return a.khz != b.khz ? a.khz < b.khz : a.id < b.id;
   });
   int64_t now = now_us();
   int count = std::min(n, max);
@@ -570,8 +561,18 @@ int scan_cells(scan_cell_t *out, int max) {
   return count;
 }
 
-void scan_strength(scan_strength_t out[SCAN_CARRIERS]) {
-  for (int k = 0; k < SCAN_CARRIERS; k++) out[k] = strength[k];
+int scan_blocks(scan_block_t *out, int max) {
+  const Place &p = PLACES[city];
+  int count = std::min({p.count, max, MAX_BLOCKS});
+  for (int i = 0; i < count; i++) {
+    const Block &b = p.blocks[i];
+    out[i] = {b.carrier, b.band, b.from, b.to, block_known[i], block_db[i], block_busy[i], 0};
+  }
+  for (int c = 0; c < ncells; c++) {
+    int i = cells[c].hits >= 2 ? block_of(cells[c].khz) : -1;
+    if (i >= 0 && i < count) out[i].cells++;
+  }
+  return count;
 }
 
 void scan_progress(char *out, int size) {

@@ -14,80 +14,95 @@ namespace {
 const uint16_t BG = 0x0000, WHITE = 0xFFFF, DIM = 0x8C51, TRACK = 0x2104;
 // One accent per carrier: Telstra blue, Optus yellow, Vodafone red (CARRIER_NAMES order).
 const uint16_t ACCENT[SCAN_CARRIERS] = {0x037F, 0xFEE0, 0xE0E3};
-const int BODY_Y = 56, BODY_H = 232, FOOTER_Y = 304;
-const float BAR_FULL_DB = 40.0f;
+const int BODY_Y = 48, FOOTER_Y = 304;
+const float BAR_FULL_DB = 30.0f;
+const int BAR_X = 86, BAR_W = 64;
 
-int page = 0;   // 0 Strength, 1 4G cells
+int page = 0;   // 0 Frequencies, 1 4G cells
 
 void header() {
   display_fill_rect(0, 0, DISPLAY_W, 32, BG);
-  display_text(0, 0, scan_city(), DISPLAY_FONT_BIG, WHITE, BG);
-  display_text(136, 8, page == 0 ? "STRENGTH" : "4G CELLS", DISPLAY_FONT_SMALL, DIM, BG);
-  // Row 32: the progress (at most 20 characters, which fit left of "saved") and the saved count.
-  char progress[48], row[21];
-  scan_progress(progress, sizeof progress);
-  snprintf(row, sizeof row, "%.20s", progress);
-  display_fill_rect(0, 32, DISPLAY_W, 16, BG);
-  display_text(0, 32, row, DISPLAY_FONT_SMALL, DIM, BG);
+  display_text(0, 0, page == 0 ? "FREQUENCIES" : "4G CELLS", DISPLAY_FONT_SMALL, WHITE, BG);
   char saved[16];
   snprintf(saved, sizeof saved, "saved %u", scan_saved());
-  display_text(160, 32, saved, DISPLAY_FONT_SMALL, WHITE, BG);
+  display_text(DISPLAY_W - 8 * (int)strlen(saved), 0, saved, DISPLAY_FONT_SMALL, DIM, BG);
+  // Row 16: the colours, which stand for the carriers on both pages.
+  int x = 0;
+  for (int k = 0; k < SCAN_CARRIERS; k++) x = display_text(x, 16, CARRIER_NAMES[k], DISPLAY_FONT_SMALL, ACCENT[k], BG) + 16;
 }
 
 void footer() {
+  // Row 288: what the scanner is doing. Row 304: the keys.
+  char progress[48], row[31];
+  scan_progress(progress, sizeof progress);
+  snprintf(row, sizeof row, "%.30s", progress);
   display_fill_rect(0, FOOTER_Y, DISPLAY_W, 16, BG);
-  display_text(0, FOOTER_Y, "UP page  DOWN city  OK exit", DISPLAY_FONT_SMALL, DIM, BG);
+  display_text(0, FOOTER_Y - 16, row, DISPLAY_FONT_SMALL, DIM, BG);
+  display_text(0, FOOTER_Y, "UP/DOWN page        OK exit", DISPLAY_FONT_SMALL, DIM, BG);
 }
 
-void strength_page() {
-  scan_strength_t st[SCAN_CARRIERS];
-  scan_strength(st);
-  for (int k = 0; k < SCAN_CARRIERS; k++) {
-    int y = BODY_Y + k * 78;
-    display_text(0, y, CARRIER_NAMES[k], DISPLAY_FONT_BIG, ACCENT[k], BG);
-    char value[48];
-    if (st[k].known) {
-      snprintf(value, sizeof value, "%.1f dB @%u", (double)st[k].db, st[k].mhz);
-      display_text(136, y + 2, value, DISPLAY_FONT_SMALL, WHITE, BG);
-      if (st[k].busy_pct >= 0) snprintf(value, sizeof value, "busy %d%%", st[k].busy_pct);
-      else snprintf(value, sizeof value, "busy n/a");
-      display_text(136, y + 20, value, DISPLAY_FONT_SMALL, DIM, BG);
-    } else {
-      display_text(136, y + 2, "measuring", DISPLAY_FONT_SMALL, DIM, BG);
+// The name people use for a band: its frequency in MHz.
+const char *band_name(int band) { return band == 3 ? "1800 MHz" : band == 1 ? "2100 MHz" : band == 7 ? "2600 MHz" : "other"; }
+
+// One row per licensed block, lowest frequency first, under a heading per band:
+// the range in the carrier's colour, a strength bar, dB above noise, the busy share, and the number of 4G cells heard there.
+void frequency_page() {
+  scan_block_t blocks[SCAN_MAX_BLOCKS];
+  int n = scan_blocks(blocks, SCAN_MAX_BLOCKS);
+  int y = BODY_Y - 8, band = -1;
+  for (int i = 0; i < n && y + 32 <= FOOTER_Y; i++) {
+    const scan_block_t &b = blocks[i];
+    if (b.band != band) {
+      band = b.band;
+      display_text(0, y, band_name(band), DISPLAY_FONT_SMALL, WHITE, BG);
+      if (i == 0) display_text(152, y, " dB busy 4G", DISPLAY_FONT_SMALL, DIM, BG);
+      y += 16;
     }
-    display_fill_rect(0, y + 40, DISPLAY_W, 16, TRACK);
-    float fraction = st[k].known ? std::clamp(st[k].db / BAR_FULL_DB, 0.0f, 1.0f) : 0.0f;
-    display_fill_rect(0, y + 40, (int)(fraction * DISPLAY_W), 16, ACCENT[k]);
+    char text[24];
+    snprintf(text, sizeof text, "%d-%d", b.from, b.to);
+    display_text(8, y, text, DISPLAY_FONT_SMALL, ACCENT[b.carrier], BG);
+    display_fill_rect(BAR_X, y + 3, BAR_W, 10, TRACK);
+    if (b.known) {
+      float fraction = std::clamp(b.db / BAR_FULL_DB, 0.0f, 1.0f);
+      display_fill_rect(BAR_X, y + 3, (int)(fraction * BAR_W), 10, ACCENT[b.carrier]);
+      snprintf(text, sizeof text, "%3.0f", (double)std::max(b.db, 0.0f));
+      display_text(152, y, text, DISPLAY_FONT_SMALL, WHITE, BG);
+      if (b.busy_pct >= 0) snprintf(text, sizeof text, "%3d%%", b.busy_pct);
+      else snprintf(text, sizeof text, "   -");
+      display_text(184, y, text, DISPLAY_FONT_SMALL, b.busy_pct >= 0 ? WHITE : DIM, BG);
+      if (b.cells) {
+        snprintf(text, sizeof text, "%2d", b.cells);
+        display_text(224, y, text, DISPLAY_FONT_SMALL, WHITE, BG);
+      }
+    }
+    y += 16;
   }
 }
 
 void cells_page() {
   scan_cell_t cells[SCAN_MAX_CELLS];
   int n = scan_cells(cells, SCAN_MAX_CELLS);
-  display_text(0, BODY_Y, "    MHz      ID   SNR  AGE", DISPLAY_FONT_SMALL, DIM, BG);
+  display_text(0, BODY_Y, "     MHz    ID   SNR  AGE", DISPLAY_FONT_SMALL, DIM, BG);
   if (!n) {
     display_text(0, BODY_Y + 24, "no cells yet", DISPLAY_FONT_SMALL, DIM, BG);
     return;
   }
-  const int rows = (FOOTER_Y - (BODY_Y + 18)) / 16;
+  const int rows = (FOOTER_Y - 16 - (BODY_Y + 18)) / 16;
   for (int r = 0; r < n && r < rows; r++) {
     const scan_cell_t &c = cells[r];
-    int y = BODY_Y + 18 + r * 16;
-    char letter[2] = {CARRIER_NAMES[c.carrier][0], 0};
-    display_text(0, y, letter, DISPLAY_FONT_SMALL, ACCENT[c.carrier], BG);
     char rest[64];
-    if (c.age_s < 120) snprintf(rest, sizeof rest, "%8.1f %5d %5.1f %3ds", c.mhz, c.id, c.snr, c.age_s);
-    else snprintf(rest, sizeof rest, "%8.1f %5d %5.1f %3dm", c.mhz, c.id, c.snr, c.age_s / 60);
-    display_text(8, y, rest, DISPLAY_FONT_SMALL, WHITE, BG);
+    bool minutes = c.age_s >= 120;
+    snprintf(rest, sizeof rest, "%8.1f %5d %5.1f %3d%c", c.mhz, c.id, c.snr, minutes ? c.age_s / 60 : c.age_s, minutes ? 'm' : 's');
+    display_text(0, BODY_Y + 18 + r * 16, rest, DISPLAY_FONT_SMALL, ACCENT[c.carrier], BG);
   }
 }
 
 }  // namespace
 
 extern "C" void ui_redraw(void) {
-  display_fill_rect(0, BODY_Y, DISPLAY_W, BODY_H, BG);
+  display_fill_rect(0, 32, DISPLAY_W, FOOTER_Y - 32, BG);
   header();
-  if (page == 0) strength_page();
+  if (page == 0) frequency_page();
   else cells_page();
   footer();
 }
