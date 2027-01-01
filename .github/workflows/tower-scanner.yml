@@ -23,12 +23,22 @@ jobs:
       - name: Host tests (LTE cell finder)
         run: make -C tower_scanner/test test
 
-      - name: Build tower_scanner (ESP-IDF v6.2 / esp32c3)
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
-        with:
-          esp_idf_version: v6.2
-          target: esp32c3
-          command: bash -c 'cd tower_scanner && idf.py build'
+      # v6.2 has no release image yet, so build from the same commit the scanner was tested with.
+      - name: Install ESP-IDF v6.2 (pinned commit)
+        run: |
+          git init -q "$RUNNER_TEMP/esp-idf"
+          cd "$RUNNER_TEMP/esp-idf"
+          git remote add origin https://github.com/espressif/esp-idf.git
+          git fetch -q --depth 1 origin 25fe69f946311abdaf9ad56591f25fedbc20ac98
+          git checkout -q FETCH_HEAD
+          git submodule update -q --init --recursive --depth 1 --jobs 8
+          ./install.sh esp32c3
+
+      - name: Build tower_scanner
+        run: |
+          . "$RUNNER_TEMP/esp-idf/export.sh"
+          cd tower_scanner
+          idf.py build
 
       - name: Upload towers.bin
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
