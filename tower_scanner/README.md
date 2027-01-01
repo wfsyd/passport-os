@@ -2,9 +2,9 @@
 
 Receive-only. It tunes the radio, reads the synchronisation signals that every LTE tower sends so
 phones can lock on, and shows which cells it hears and how strong each block of frequencies is. It transmits
-nothing and joins no network. Pages: **Frequencies** (one row per licensed block, grouped by band:
-range, strength bar, dB above the noise floor, busy share and 4G cells heard, in the carrier's
-colour) and **4G cells** (MHz, cell ID, SNR, age, lowest frequency first).
+nothing and joins no network. Pages: **Frequencies** (each carrier's licensed blocks: range,
+strength bar, dB above the noise floor, busy share and 4G cells heard) and **4G cells** (each
+carrier's cells: MHz, cell ID, SNR, age).
 Every confirmed cell and each block's strength is also saved to a ring in the `towerlog`
 partition (see "Saved log"), and the header shows how many records are saved.
 
