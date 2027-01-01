@@ -92,6 +92,7 @@ idf_component_register(
         "apps/sound_jump/app_sound_jump.cc"
         "apps/ai_usage/ai_usage_core.c"
         "apps/ai_usage/app_ai_usage.cc"
+        "apps/towers/app_towers.cc"
         "apps/stopwatch/stopwatch_core.c"
         "apps/stopwatch/app_stopwatch.cc"
         "apps/pomodoro/pomodoro_core.c"
@@ -132,6 +133,7 @@ idf_component_register(
         esp_http_server
         spiffs
         lwip
+        app_update
 )
 target_link_options(${COMPONENT_LIB} INTERFACE
     "-Wl,--undefined=__wrap_opus_encoder_create,--undefined=__wrap_opus_encoder_destroy"
