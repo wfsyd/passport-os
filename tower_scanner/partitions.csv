@@ -1,0 +1,11 @@
+# Passport OS 分区表 + 扫描器 (towers): copied from passport-os partitions.csv, plus the two
+# lines the scanner needs. Nothing existing moves. The scanner never touches other partitions.
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x400000,
+cardid,   data, nvs,     0x410000, 0x4000,
+storage,  data, spiffs,  0x420000, 0x200000,
+otadata,  data, ota,     0x620000, 0x2000,
+towerlog, data, 0x40,    0x622000, 0xE000,
+towers,   app,  ota_0,   0x630000, 0xD0000,

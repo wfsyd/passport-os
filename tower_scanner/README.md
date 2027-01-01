@@ -1,0 +1,208 @@
+# Towers: LTE cell and carrier strength scanner (ESP32-C3)
+
+Receive-only. It tunes the radio, reads the synchronisation signals that every LTE tower sends so
+phones can lock on, and shows which cells it hears and how strong each carrier is. It transmits
+nothing and joins no network. Pages: **Strength** (Telstra, Optus, Vodafone, with dB above the
+noise floor, the best MHz and its busy share) and **4G cells** (carrier, MHz, cell ID, SNR, age).
+Every confirmed cell and each carrier's strength is also saved to a ring in the `towerlog`
+partition (see "Saved log"), and the header shows how many records are saved.
+
+This is a separate image (`towers`) for the passport-os badge. It blanks `otadata` first thing, so
+any reset (crash, power cut, OK button, 10 minutes without a key) boots passport-os again.
+The scanner never writes, initialises or erases NVS, SPIFFS or any partition except `otadata` and
+`towerlog`.
+
+**Status:** builds with ESP-IDF v6.2 and the host tests pass. It has **not** been run on hardware.
+Treat every device behaviour below as unverified until it has been seen on the badge.
+
+## Licences and credits
+
+All code here is GPL-3.0 (see `LICENSE`). The parts taken from other projects keep their notices:
+
+- **ESP-SDR** (https://github.com/ESPARGOS/esp-sdr), GPL-3.0, commit 1e8715f: the ESP32-C3 capture
+  path (`components/receiver/receiver.c`, `sram_guard.ld`), and the PHY hooks in
+  `rx_recalibration.{c,h}`, `rx_calibration_state.c`, `rx_gain_verify.c`, `rx_gain_force.h`, `rx_lo.h`.
+  The register sequence, reserved bank, critical section and tuning are unchanged.
+- **tower-compare** (https://github.com/justinmclean/esp32-tower-compare), GPL-3.0: the cell finder
+  (`components/lte/lte.{h,cpp}`), the Australian licence table (`main/places.h`), the integer FFT and
+  DC tracker (`main/spectrum*`), and the noise and percentile method of its strength measure.
+  The originals are in `test/reference/` so the tests can run them.
+- **passport-os** (`components/bsp`), MIT, Copyright (c) 2026 FoloToy: the ST7789 initialisation
+  sequence, pins, inversion and backlight (`components/display/display.c`), and the button voltage
+  windows (`components/buttons/buttons.c`). The MIT notice is kept in those files.
+- **DejaVu Sans Mono**, rendered by `scripts/gen_font.py` into `components/display/font_mono.c`. The
+  DejaVu Fonts licence is free (derived from Bitstream Vera): use, copy, modify and redistribute
+  with the notice kept. The glyphs are 8x16 and 16x32 bitmaps.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `main/main.cpp` | `app_main`: blank `otadata` first, start the console, buttons, screen, radio |
+| `main/scan.cpp` | strength sweeps, cell passes, crystal learning, alias rejection, round loop, keys |
+| `main/ui.cpp` | the two pages, drawn line by line |
+| `main/console.c` | USB Serial/JTAG log lines, the keys u, d, o and l; the dump waits for the buffer, bounded |
+| `main/busy.c` | busy share of a block, from the survey (tower-compare's Activity, see "Busy") |
+| `main/towerlog.c` | the saved-log ring: 32-byte records, CRC-16, pure C, no ESP-IDF |
+| `main/towerlog_flash.c` | the only code that calls esp_partition, and only for `towerlog` |
+| `tools/tower_log.py` | decodes a `towerlog` dump to CSV (stdlib only) |
+| `components/receiver` | C3 snapshot engine: 16 MS/s, 16380 samples per snapshot, into 0x3fcb0000 |
+| `components/lte` | cell finder; scratch bank use; `lteFindPolled` asks for key presses between steps |
+| `components/display` | ST7789 through esp_lcd, strip drawing |
+| `components/buttons` | ADC oneshot with calibration, debounce, ignore a key held at start |
+| `scripts/gen_lte_tables.py` | writes `components/lte/lte_tables.h` (twiddles, bit reversal, PSS replicas) |
+| `scripts/gen_font.py` | writes `components/display/font_mono.c` |
+| `test/` | host tests: LTE (original cases, recorded cells, reference vs scanner), ring, busy, round trip |
+| `partitions.csv` | passport-os table plus `otadata` (0x620000), `towerlog` (0x622000, 0xE000) and `towers` (0x630000, 0xD0000) |
+
+## Build and test
+
+```
+idf.py set-target esp32c3 && idf.py build        # ESP-IDF v6.2; out: build/towers.bin
+make -C test                                     # host tests (C, C++17, python3 stdlib)
+```
+
+Reading the saved log off the badge (the COM port is the badge's; the scanner does not need to stop):
+
+```
+esptool --chip esp32c3 --port COMx read-flash 0x622000 0xE000 towerlog.bin
+python3 tools/tower_log.py towerlog.bin -o towers.csv          # local time Australia/Sydney
+python3 tools/tower_log.py towerlog.bin --tz UTC
+```
+
+`--tz` needs time zone data: on Windows, `pip install tzdata` if the zone is not found. Without it
+the script prints a message and writes UTC.
+
+Regenerate the tables only if their inputs change:
+`python3 scripts/gen_lte_tables.py` (needs numpy) and `python3 scripts/gen_font.py` (needs Pillow).
+
+## Memory (ESP32-C3, 400 KB SRAM)
+
+- The capture engine takes the whole bank 0x3fca0000-0x3fcc0000. Static data and code end below it;
+  `sram_guard.ld` fails the link otherwise.
+- Scratch, 0x3fca0000-0x3fcaE004: `x`, `spectrum`, `work` and the energy table (57 KB). Rewritten at
+  every snapshot; nothing in it survives a capture.
+- Samples, 0x3fcb0000-0x3fcc0000: the capture engine's 16380 words.
+- Flash constants: twiddles, bit-reversal, PSS replicas for bins -499..499 (about 36 KB in flash).
+- Heap: about 110 KB above 0x3fcc0000. The strength table (7 KB) and the display strip (15 KB, DMA)
+  are allocated once at start.
+
+Measured from the build (ESP-IDF v6.2, `-O2`): `towers.bin` 806,976 bytes (0xC5040; limit 0xD0000 =
+851,968); `_iram_end` 0x40390200 (limit 0x403a0000); `_data_end` 0x3fc937a7; `_bss_end` 0x3fc9e0e8;
+static DRAM headroom below 0x3fca0000 is 0x3fca0000 - 0x3fc9e0e8 = 7,960 bytes. The survey codes
+(51 x 120 bytes, 6,120) is heap; the ring's RAM queue (32 records) is static.
+
+## Behaviour
+
+- Start on Syd/Melb. DOWN cycles the city, UP toggles the page, OK restarts into passport-os.
+  Console keys `u`, `d`, `o` do the same. Log lines go to the USB Serial/JTAG console with zero
+  timeouts, so they are dropped, never waited for, when no PC is attached.
+- Log lines: `STRENGTH <carrier> <dB> <MHz>`, `CELL <carrier> <MHz> <ID> snr=<dB> hits=<n>`,
+  `TIMING find=<ms> ms`, `HEAP free=<n> min=<n>` (once per round), `NOISE`, `ROUND`, `OVERLOAD`,
+  `IDLE`, `START`.
+- Strength: for each block of the city, tune to its middle, take 8 snapshots at a fixed manual gain
+  (three quarters of the PHY maximum, reduced only on overload), and use the 90th percentile of
+  each 312.5 kHz column over time, averaged as power. Noise is the lower of the medians at 2230,
+  2265 and 2720 MHz, as tower-compare measures it.
+- Busy: see "Busy" below. `busy=` on the STRENGTH line and `busy N%` on the Strength page are the
+  best block's figure; `busy=na` or `busy n/a` when the block is too weak to tell.
+- Saved log: see below. `saved N` on both pages is the number of valid records in the ring.
+- Cells: for each listed centre (block middles, the licence-list kHz values, and Sydney's 1835.3 and
+  1845.3 MHz), 12 snapshots spread over the 5 ms sync period. Each candidate carrier within 5.5 MHz
+  of the tuned frequency is searched. A cell is shown after two hits with the same ID on the same
+  centre.
+- Crystal: starts at -27 ppm (the hint); the median of the residual over the last 16 confirmed cells
+  is used. The search is +-8 kHz. After two rounds with nothing confirmed, alternate rounds search
+  +-45 kHz.
+- Alias rule: a cell with the same ID about 16 MHz away (15.5 to 16.5 MHz) is compared by peak level,
+  and the weaker is dropped.
+- Idle: 10 minutes without a key returns to passport-os.
+- Key `l` on the console prints every saved record as CSV between `LOGBEGIN` and `LOGEND`. Each
+  line waits up to 200 ms for the USB buffer and the whole dump is bounded at 60 s, so a PC that
+  stops reading cannot hang the scanner. The dump is run between captures, never during one.
+
+## Saved log
+
+- Partition `towerlog` (0x622000, 0xE000): 14 sectors of 4 KB, 1792 slots of 32 bytes, used as a ring.
+- Record (little-endian): magic 0x54, version 1, type (1 cell, 2 strength), city index, seq (u32),
+  unix time (u32, 0 if the clock was never set), uptime seconds (u32), kHz (u32), cell ID (u16,
+  0xFFFF for strength), SNR x10 (i16, 0x7FFF if none), level x10 (i16: cell peak dBFS, or strength
+  dB above noise), carrier (u8), busy percent (u8, 255 unknown), hits (u16), CRC-16/CCITT-FALSE over
+  the first 30 bytes (u16).
+- A cell is logged when first confirmed (two hits), then again at most every 5 minutes while it is
+  still heard. A carrier's strength is logged at most every 5 minutes.
+- Records are queued while a capture runs and written between captures (and before any restart).
+- Ring: the oldest sector is erased when a write enters it. On start the newest valid sequence is
+  found, so torn or blank records are skipped. A partition with garbage and no valid record is erased
+  once. A sector is erased once per 128 records written into it; the erase time is not measured here.
+
+## Clock
+
+The scanner never sets the clock. `time(NULL)` is used if it is after 2026-01-01 UTC, else 0.
+ESP-IDF (v6.2 and v5.5.3) keeps the boot time in the RTC store registers `RTC_CNTL_STORE2/3`
+(`RTC_BOOT_TIME_LOW/HIGH_REG`, `esp_rom/esp32c3/include/esp32c3/rom/rtc.h`), written by
+`esp_time_impl_set_boot_time` only when `CONFIG_ESP_TIME_FUNCS_USE_RTC_TIMER` is set. The default in
+both versions is `LIBC_TIME_SYSCALL_USE_RTC_HRT`, which selects that option, and the built sdkconfig
+has it set. The registers are expected to survive a software reset, so the time is right only if
+something set the clock earlier (passport-os, for example). Not verified on hardware, including
+whether a power-on clears them; if they are clear, the time is 0 and the log has no times.
+
+## Busy
+
+Busy is tower-compare's `Activity::result` (`firmware/src/activity.h`), run on this scanner's survey.
+Per column (312.5 kHz, 10 bins) over the block, the 90th percentile of its 120 cells gives the top
+level; the cells within 4 dB of the top, as a share of all cells in columns that are 9 dB or more
+above the noise, are the share. Busy = (share - 0.385) / (0.975 - 0.385), clipped to 0..1. The
+thresholds are tower-compare's and are not re-derived on air. Differences from tower-compare:
+
+- 16 MS/s: columns are 10 bins of 31.25 kHz (312.5 kHz, as tower-compare's); the block is 51 columns.
+- A cell is 2 FFTs (64 us, as tower-compare's 5 FFTs at 40 MS/s). A survey gives 120 cells per column
+  (8 snapshots of 15), against 144 for tower-compare.
+- The DC columns left out are 25 and 26 (625 kHz), as tower-compare's two centre columns either side.
+- Each block keeps its last busy figure; a survey of its centre sets it.
+
+Limits: 120 cells in about 8 ms at one centre is a short sample of a busy signal; a block with a
+carrier that is on for part of a minute can read high or low. The measure has been checked only on
+synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower.
+
+## Deviations from the specification
+
+- No CAPPHASE code (ESP-SDR's default is OFF, so it never delays a trigger here).
+- A snapshot is 1.02 ms, so 12 snapshots 417 us apart cannot all be taken. Each one starts on its
+  own phase of the 5 ms grid and they are taken back to back; the phases cover the period.
+- Tuning takes integer MHz (the receiver API). Centres at a fraction of a MHz are reached by offset.
+- Strength and busy use 16 MS/s (the scanner's sample rate), so they cover +-8 MHz of each tuning.
+  Block edges beyond about 7.5 MHz from the tuned middle are not measured. Not tower-compare's 40 MS/s
+  Activity class; see "Busy" for the differences.
+- Saved log (requested as a ring of fixed records) is in `towerlog`; the partition is the one
+  addition to the specification's partition table, and the scanner writes only that and `otadata`.
+- The cells page shows as many rows as fit (14); the table keeps 24 cells, including pending ones.
+- `lteFind` keeps its original signature; `lteFindPolled` is added for the key checks.
+- tower-compare's `replicaEnergy` is set per root in its loop but used after it, so only the last
+  root's value is used for all three. That quirk is kept, so the results match the original.
+
+## Risks to check on the device
+
+1. The radio must start with no NVS (`CONFIG_ESP_WIFI_NVS_ENABLED=n`,
+   `CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n`). Look for `tuned ... gain max` and a first
+   `STRENGTH` line; if the radio does not start the screen shows "Radio not started".
+2. Static DRAM headroom is only 8 KB. The heap below 0x3fca0000 is about 8 KB, and the rest of the
+   heap starts at 0x3fcc0000. The display strip (15 KB, DMA) and the strength table (7 KB) are
+   allocated once at start; check that both succeed (a failed strip leaves the screen blank).
+3. `lteFind` runs in soft-float on the C3 with no FPU. `TIMING find=` shows the cost. Each cell pass
+   may take seconds; the page updates between them.
+4. Button reads are interleaved with display transfers. If the ADC drifts during SPI traffic, keys
+   may be missed; the UI only reads between transfers.
+5. `otadata` is erased before anything else. If that erase fails, the next reset will not return to
+   passport-os. The firmware logs nothing in that case, because the console is not yet up.
+6. The USB Serial/JTAG logs use zero timeouts. Confirm they appear with a PC attached and that nothing
+   stalls without one.
+7. `vTaskDelay(1)` in the key poll keeps the idle task running. Confirm no task watchdog fires during
+   long `lteFind` calls.
+8. Panel settings come from passport-os for its own panel; a different panel needs its own.
+9. Busy has not been checked on air. Compare `busy` with a known-busy and a known-idle carrier before
+   using it for anything.
+10. The clock: check that `unix` in the CSV is right after a power cut (0 or an old date means the
+   RTC store was lost). The dump's local times are only as good as that clock.
+11. The saved log erases one sector on every 128 records written. Check that the towerlog flash is
+   not written at an unexpected rate (the `LOG` line at start shows the records found).
