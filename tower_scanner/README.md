@@ -195,7 +195,10 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 - Those scans decoded in software floats: 1.5 s per snapshot and carrier, 4 to 7 minutes a round.
   The decoder is integer since: 61 ms on the badge, 68 s a round. In 10 minutes at the same place it
   confirmed cells 124 and 55 (2165.0 MHz) and 71 (2659.8 MHz), and two doubtful ones, 374 and 335,
-  under the two-hit rule used then.
+  under the two-hit rule used then. With the
+  present rule, 14 minutes, mostly on battery, confirmed cell 71 (105 hits), 124 (58), 46 (1857.5 MHz,
+  29), 398 and 335 (both 2155.0 MHz, 6 and 4). Cell 374 did not come back. Busy read 48 to 80% on
+  2165.0 MHz, the only block above its 9 dB limit.
 
 ## Risks to check on the device
 
