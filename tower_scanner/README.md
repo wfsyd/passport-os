@@ -13,7 +13,7 @@ any reset (crash, power cut, OK button, 60 minutes without a key) boots passport
 The scanner never writes, initialises or erases NVS, SPIFFS or any partition except `otadata` and
 `towerlog`.
 
-**Status:** builds with ESP-IDF v6.2 and the host tests pass. It has **not** been run on hardware.
+**Status:** builds with ESP-IDF v6.2, the host tests pass, and it ran on a Passport on 1 January 2027 (see "Device results").
 Treat every device behaviour below as unverified until it has been seen on the badge.
 
 ## Licences and credits
@@ -146,7 +146,7 @@ ESP-IDF (v6.2 and v5.5.3) keeps the boot time in the RTC store registers `RTC_CN
 `esp_time_impl_set_boot_time` only when `CONFIG_ESP_TIME_FUNCS_USE_RTC_TIMER` is set. The default in
 both versions is `LIBC_TIME_SYSCALL_USE_RTC_HRT`, which selects that option, and the built sdkconfig
 has it set. The registers are expected to survive a software reset, so the time is right only if
-something set the clock earlier (passport-os, for example). Not verified on hardware, including
+something set the clock earlier (passport-os, for example). Seen working on hardware when started from passport-os or by a USB reset, but not checked for
 whether a power-on clears them; if they are clear, the time is 0 and the log has no times.
 
 ## Busy
@@ -182,6 +182,16 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
 - `lteFind` keeps its original signature; `lteFindPolled` is added for the key checks.
 - tower-compare's `replicaEnergy` is set per root in its loop but used after it, so only the last
   root's value is used for all three. That quirk is kept, so the results match the original.
+
+## Device results (1 January 2027, indoors, Sydney)
+
+- Two 15 minute scans and two shorter ones with no crash, watchdog reset or USB drop. Return to
+  passport-os by `o` works. Free heap stays at 62 KB.
+- Levels were 1 to 10 dB above noise, so the busy figure stayed unknown throughout.
+- One 4G cell was confirmed (ID 71 at 2659.8 MHz), in two of the scans. The last scan confirmed none.
+  The PC decoder found five in earlier captures from the same badge, from far more snapshots.
+- Decoding takes about 1.5 s per snapshot and carrier, so one round takes 4 to 7 minutes.
+- Key `l` can answer a minute late, because it waits for the running pass.
 
 ## Risks to check on the device
 

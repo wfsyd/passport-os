@@ -17,7 +17,7 @@ GitHub（2026-11-14）：当前目录已关联 `https://github.com/manchunx7-bit
 
 ## 最新行为与边界
 
-手机信号（Towers，未构建验证）：分区表新增 `otadata`（0x620000，8 KiB）、`towerlog`（0x622000，56 KiB，扫描记录）和 `towers`（app/ota_0，0x630000，832 KiB，止于 Recovery 0x700000 之前）。应用选择 `towers` 槽后重启进入扫描器；扫描器首次运行即擦除 `otadata`，之后任何复位（包括崩溃或断电）都回到 passport-os。扫描时 Wi-Fi 关闭。扫描器是独立的 GPL-3.0 程序，源码在 `tower_scanner/`，用 ESP-IDF 6.2 单独构建，不链接进 passport-os；passport-os 只含选择与重启代码。完整镜像不含扫描器，需另行写入 0x630000。`towers` 槽缺失或镜像校验失败时显示“未安装扫描程序”，不重启。
+手机信号（Towers，2027-01-01 真机验证：菜单进入、扫描、记录导出、返回均通过；信号忙碌度未验证）：分区表新增 `otadata`（0x620000，8 KiB）、`towerlog`（0x622000，56 KiB，扫描记录）和 `towers`（app/ota_0，0x630000，832 KiB，止于 Recovery 0x700000 之前）。应用选择 `towers` 槽后重启进入扫描器；扫描器首次运行即擦除 `otadata`，之后任何复位（包括崩溃或断电）都回到 passport-os。扫描时 Wi-Fi 关闭。扫描器是独立的 GPL-3.0 程序，源码在 `tower_scanner/`，用 ESP-IDF 6.2 单独构建，不链接进 passport-os；passport-os 只含选择与重启代码。完整镜像不含扫描器，需另行写入 0x630000。`towers` 槽缺失或镜像校验失败时显示“未安装扫描程序”，不重启。
 
 rc.59（2026-11-11，已烧录）：小智退出前发 WebSocket PING 唤醒接收任务（退出等待约 0.98 s→0.1 s），退出中不刷新“离线”；首页进入 4 s 内不发起到期天气请求（路过首页不再被 TLS 握手卡约 0.9 s）；网易云启动登录/歌单以优先级 3 运行，首屏不被 HTTPS 握手卡住（约 1.1 s→0.3 s）。串口实测小智→电台约 1.4 s→0.5 s、小智→网易云约 2 s→0.4 s。切换期间锁 CPU 满频经实测无效，已撤回。
 
