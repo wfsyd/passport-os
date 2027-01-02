@@ -99,6 +99,9 @@ def verify_protected_layout(merged: bytes, build_dir: Path) -> None:
         "storage": Partition(1, 0x82, 0x420000, 0x200000, "storage"),
         "factory": Partition(0, 0, 0x10000, APP_MAX_SIZE, "factory"),
         "cardid": Partition(1, 2, CARDID_OFFSET, CARDID_SIZE, "cardid"),
+        "otadata": Partition(1, 0, 0x620000, 0x2000, "otadata"),
+        "towerlog": Partition(1, 0x40, 0x622000, 0xE000, "towerlog"),
+        "towers": Partition(0, 0x10, 0x630000, 0xD0000, "towers"),
     }
     if "recovery" in by_label:
         expected["recovery"] = Partition(0, 0x20, RECOVERY_OFFSET, RECOVERY_SIZE, "recovery")

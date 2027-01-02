@@ -5,3 +5,8 @@ phy_init, data, phy,     0xf000,   0x1000,
 factory,  app,  factory, 0x10000,  0x400000,
 cardid,   data, nvs,     0x410000, 0x4000,
 storage,  data, spiffs,  0x420000, 0x200000,
+# Towers scanner (separate GPL-3.0 image). otadata is erased by the scanner on
+# its first action so any reset returns to factory. Below the Recovery region.
+otadata,  data, ota,   0x620000, 0x2000,
+towerlog, data, 0x40,  0x622000, 0xE000,
+towers,   app,  ota_0, 0x630000, 0xD0000,
