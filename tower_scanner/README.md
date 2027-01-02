@@ -265,6 +265,8 @@ Build 19f5f2b, 53 minutes, no crash and no failed allocation. Lowest free heap 4
 1814 MHz up (PLL 2176.8 MHz). Scans had tuned to 1813 MHz for 1805-1820 and found nothing; from 1815, 1817 and 1819 MHz
 the cells 455 (21 times in step) and 113 (9 times) were decoded at 1812.5 MHz in 300 snapshots. Cell 455 is 15 MHz wide with
 4 antennas. The scanner now hears this block from 1815 MHz.
+In a normal 15 minute scan after that, 455 was the cell found most often (39 hits), with five others on three carriers; its
+network name was not read, and 113 was not confirmed.
 
 ## Risks to check on the device
 
