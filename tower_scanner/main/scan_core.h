@@ -45,7 +45,7 @@ void log_flush();
 float block_level(int block);
 bool strength_sweep();      // measures every block; false if a key stopped it
 
-// Where to tune for something at mhz. On the badge the radio did not follow at 1804 to 1813 MHz, so the
+// Where to tune for something at mhz. On the badge the radio follows from 1814 MHz up and not at 1813, so the
 // middle of 1805-1820 is heard from 1815, off to one side.
 inline unsigned tunable(unsigned mhz) { return mhz >= 1804 && mhz < 1815 ? 1815 : mhz; }
 

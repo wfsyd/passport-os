@@ -541,7 +541,8 @@ void modes_test(bool fresh) {
   }
   const scan_tuned_t was = t.tuned;
   if (t.tuned != TUNED_PROVEN && (moves || t.tuned != TUNED_LIKELY))
-    t.tuned = moves ? TUNED_LIKELY : lines_seen >= 2 ? TUNED_NO : TUNED_UNKNOWN;
+    // 1805-1820 is heard from 1815, where no line is near enough, so there only a cell can tell.
+    t.tuned = moves ? TUNED_LIKELY : lines_seen >= 2 && index != TEST_1800 ? TUNED_NO : TUNED_UNKNOWN;
   const bool first = !t.done;
   t.db = db;
   t.done = true;
@@ -613,8 +614,8 @@ int scan_tests(scan_test_t *out, int max) {
 
 // Two checks that do not trust the tuning (console key e). First 1 MHz steps from 1811 to 1830 MHz, both
 // ways, with long means at 40 MS/s: where the radio follows, the crystal's line at 1800 or 1840 MHz moves
-// across by 1 MHz a step. A first try with short means (2 January 2027) saw it from 1826 up, lost it in the
-// noise below that, and saw it once more at 1814. beside is the same measure 1 MHz to either side of
+// across by 1 MHz a step. On the badge (2 January 2027) it follows from 1814 up and
+// not at 1811 to 1813; from 1815 to 1825 the line is faint, as it is far from the middle. beside is the same measure 1 MHz to either side of
 // where the line should be, to show what noise gives. Then 4G cells in Telstra's 1805-1820, from three
 // tunings: one seen at the same frequency and in step from two of them is there, and the radio followed.
 void modes_edge() {

@@ -160,7 +160,7 @@ Strength alone proves nothing: a radio that did not follow still hears something
 Each visit measures the level, looks for the line and searches 30 of the block's possible channel centres
 (multiples of 100 kHz) with the strict limits. Half of the visits go to 1805-1820 and 2300 MHz, which are the
 likeliest to be new. 3500 MHz is 5G only, in a form this decoder can't read, so only its level and the line are
-tried. The radio is known to work from 1842 to 2750 MHz. ESP-SDR accepts other frequencies without a promise.
+tried. The radio is known to work from 1814 to 2686 MHz (measured on a badge, see "Device results"). ESP-SDR accepts other frequencies without a promise.
 Carriers are from ACMA's public pages; `?` marks blocks whose holder was not found.
 
 ## Saved log
@@ -253,13 +253,18 @@ Build 19f5f2b, 53 minutes, no crash and no failed allocation. Lowest free heap 4
 - **Test of every frequency** (219 visits). The crystal's line moved as it should in 160 of 162 tries on the blocks from 1834 to
   2686 MHz and their checks, at 5 to 17 dB. It was never there (1.3 dB at most) in 99 tries at 764-766, 794-796, 874-876,
   954-956, 1804-1806 (55 tries) and 3604-3606 MHz, so the radio most likely does not tune there.
-  - The limit at the low end is between 1806 and 1834 MHz, and was not narrowed down. 1805-1820 MHz is
-    judged from 1804 and 1806 only.
+  - 1805-1820 MHz was judged from 1804 and 1806 only, and every scan until then tuned to 1813 MHz for it. See below.
   - 2302-2400 MHz tunes, and was the strongest block (up to 13.7 dB), but no 4G cell was found. Wi-Fi next
     to its top end may be part of that level.
   - No cell was proven on this page, not even those that page 1 found minutes before: it gives each channel
     far less time. "0 cells" there is not proof that none exists.
 - The gain only ever goes down after an overload (55 to 39 in this run) and is not raised again.
+
+**The low end, and Telstra 1800** (key `e`, same day). Long means at 1811 to 1830 MHz, four passes: at 1814 MHz the line of
+1800 MHz stood 4.2 to 4.4 dB where it should, and at 1813, 1812 and 1811 MHz it did not show at all. So the radio tunes from
+1814 MHz up (PLL 2176.8 MHz). Scans had tuned to 1813 MHz for 1805-1820 and found nothing; from 1815, 1817 and 1819 MHz
+the cells 455 (21 times in step) and 113 (9 times) were decoded at 1812.5 MHz in 300 snapshots. Cell 455 is 15 MHz wide with
+4 antennas. The scanner now hears this block from 1815 MHz.
 
 ## Risks to check on the device
 
