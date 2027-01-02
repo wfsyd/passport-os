@@ -45,6 +45,10 @@ void log_flush();
 float block_level(int block);
 bool strength_sweep();      // measures every block; false if a key stopped it
 
+// Where to tune for something at mhz. On the badge the radio did not follow at 1804 to 1813 MHz, so the
+// middle of 1805-1820 is heard from 1815, off to one side.
+inline unsigned tunable(unsigned mhz) { return mhz >= 1804 && mhz < 1815 ? 1815 : mhz; }
+
 // A full snapshot; turns the gain down, and returns null, if it is overloaded.
 const uint32_t *grab(receiver_rate_t rate, int64_t when, int64_t *at);
 double our_time(double us);                                    // a tower's microseconds on our clock
@@ -64,4 +68,4 @@ void modes_nr(bool fresh);
 void modes_starlink(bool fresh);
 void modes_phones(bool fresh);
 void modes_test(bool fresh);
-void modes_edge();           // console key e: the lowest frequency the radio tunes to, step by step
+void modes_edge();           // console key e: does the radio tune to 1811-1830 MHz?

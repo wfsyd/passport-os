@@ -81,7 +81,7 @@ int console_getc(void) {
   if (now_ < key_at || keys.empty()) return -1;
   page_done();
   const int k = keys[0];
-  if (k == 'e') floor_mhz = 1817;             // the last key but o, so the pages are not upset
+  if (k == 'e') floor_mhz = 1814;             // the last key but o, so the pages are not upset
   keys.erase(0, 1);
   return k;
 }
@@ -251,7 +251,7 @@ int display_text(int x, int y, const char *t, display_font_t f, uint16_t fg, uin
 // ---- the run ------------------------------------------------------------------------------------
 static void page_done() {
   // How long to stay on each page after this key, in seconds.
-  static const std::map<char, int> STAY = {{'1', 1}, {'5', 100}, {'6', 60}, {'7', 60}, {'8', 500}, {'e', 400}, {'o', 1}};
+  static const std::map<char, int> STAY = {{'1', 1}, {'5', 100}, {'6', 60}, {'7', 60}, {'8', 500}, {'e', 900}, {'o', 1}};
   ui_redraw();
   if (out_dir) {
     char path[300];
@@ -297,8 +297,12 @@ void esp_restart(void) {
     if (t[i].from == 1805) expect(t[i].tuned == TUNED_PROVEN && t[i].id == 46 && t[i].khz == 1812500, "1805-1820 proven by its cell");
     if (t[i].from == 2302) expect(t[i].done && t[i].tuned == TUNED_LIKELY && !t[i].cells, "2300 likely: the line moved");
   }
-  expect(heard("EDGE lowest 1817 MHz"), "the lowest frequency was found");
-  expect(heard("EDGECELL 1812.5 46 "), "and the 1812.5 MHz cell from there");
+  float line, beside;
+  size_t from = said.find("EDGE 1814 pass 1:");
+  expect(from != std::string::npos && sscanf(&said[from], "EDGE 1814 pass 1: 1800 %f dB (beside %f)", &line, &beside) == 2 && line > 6 && beside < 2, "the line where it should be at 1814");
+  from = said.find("EDGE 1812 pass 1:");
+  expect(from != std::string::npos && sscanf(&said[from], "EDGE 1812 pass 1: 1800 %f dB (beside %f)", &line, &beside) == 2 && line < 2, "and not at 1812");
+  expect(said.find("tunings 111", said.find("EDGECELL 1812.5 46 ")) != std::string::npos, "the 1812.5 MHz cell from all three");
   expect(!clipped, "nothing fell off the screen");
   exit(0);
 }

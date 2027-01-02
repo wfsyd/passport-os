@@ -102,8 +102,8 @@ const char *carrier_name(int c) { return CARRIER_NAMES[c]; }
 }  // namespace
 
 // Keys: the three buttons, or the console letters u, d and o (a PC at the USB port). Only the PC has
-// these: 1 to 8 go to that page, l prints the log, c moves to the next city's licence list, e looks
-// for the lowest frequency the radio tunes to.
+// these: 1 to 8 go to that page, l prints the log, c moves to the next city's licence list, e tests
+// the lowest frequencies the radio may tune to.
 bool poll_inputs() {
   if (pending != BUTTON_NONE) return true;
   static int64_t yielded;
@@ -341,7 +341,7 @@ bool strength_sweep() {
   bool log = strength_logged_us < 0 || now_us() - strength_logged_us >= LOG_EVERY_US;
   for (int i = 0; i < p.count && i < MAX_BLOCKS; i++) {
     const Block &b = p.blocks[i];
-    unsigned mhz = (unsigned)lroundf((b.from + b.to) / 2.0f);
+    const unsigned middle = (unsigned)lroundf((b.from + b.to) / 2.0f), mhz = tunable(middle);
     set_progress("level %d/%d %u MHz", i + 1, p.count, mhz);
     if (!survey(mhz)) return false;
     float from = std::max(b.from + 0.6f - (float)mhz, -SPAN_MHZ);
@@ -354,8 +354,8 @@ bool strength_sweep() {
     if (!log) continue;
     char bt[16];
     busy_text(bt, sizeof bt, block_busy[i]);
-    console_logf("STRENGTH %s %.1f dB %u busy=%s", carrier_name(b.carrier), block_db[i], mhz, bt);
-    log_push(make_rec(TOWERLOG_TYPE_STRENGTH, b.carrier, mhz * 1000, TOWERLOG_NO_ID, NAN, block_db[i], block_busy[i], 0));
+    console_logf("STRENGTH %s %.1f dB %u busy=%s", carrier_name(b.carrier), block_db[i], middle, bt);
+    log_push(make_rec(TOWERLOG_TYPE_STRENGTH, b.carrier, middle * 1000, TOWERLOG_NO_ID, NAN, block_db[i], block_busy[i], 0));
   }
   if (log) strength_logged_us = now_us();
   return true;
@@ -629,7 +629,7 @@ namespace {
 // Snapshots at phases spread over the 5 ms sync period, then each candidate carrier within
 // 5.5 MHz of the tuned frequency. Returns false if a button was pressed.
 bool cell_pass(const centre_t &c) {
-  unsigned T = (c.khz + 500) / 1000;
+  unsigned T = tunable((c.khz + 500) / 1000);
   if (!receiver_tune(T)) return false;
   int cand[MAX_CENTRES], ncand = 0;
   for (int j = 0; j < ncentres; j++) {

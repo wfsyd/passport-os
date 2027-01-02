@@ -111,8 +111,8 @@ bytes (0xA80E0; limit 0xD0000 = 851,968); `_bss_end` 0x3fc99230, 28 KB below 0x3
 
 - UP and DOWN step through the pages, OK restarts into passport-os. The carrier names and the blocks to
   visit come from the Sydney/Melbourne licence list; console key `c` moves to another city's list.
-  Console keys `u`, `d`, `o` do the same as the buttons, and `1` to `8` go to a page. Key `e` steps the radio
-  from 1804 to 1860 MHz to find the lowest frequency it tunes to (`EDGE` lines, about 10 minutes). Log lines go to the USB Serial/JTAG console with zero
+  Console keys `u`, `d`, `o` do the same as the buttons, and `1` to `8` go to a page. Key `e` tests the radio
+  from 1811 to 1830 MHz and looks for 4G cells in 1805-1820 (`EDGE` lines, about 20 minutes). Log lines go to the USB Serial/JTAG console with zero
   timeouts, so they are dropped, never waited for, when no PC is attached.
 - Log lines: `STRENGTH <carrier> <dB> <MHz>`, `CELL <carrier> <MHz> <ID> snr=<dB> hits=<n>`,
   `TIMING find=<ms> ms`, `HEAP free=<n> min=<n>` (once per round), `NOISE`, `ROUND`, `OVERLOAD`,

@@ -268,7 +268,7 @@ bool test_cells(int index) {
   const int per_part = PART_KHZ / 100;
   const int start = t.cursor, end = std::min({start + SLICE, r.count, (start / per_part + 1) * per_part});
   const int part = r.first + start / per_part * PART_KHZ;
-  const unsigned mhz = (std::min(part + PART_KHZ, r.first + (r.count - 1) * 100) + part) / 2000 + 1;
+  const unsigned mhz = tunable((std::min(part + PART_KHZ, r.first + (r.count - 1) * 100) + part) / 2000 + 1);
   if (!receiver_tune(mhz)) return true;
   receiver_prepare();
   LteOptions options;
@@ -525,7 +525,7 @@ void modes_test(bool fresh) {
   const int width = b.to - b.from, places = std::clamp(width / 12 + 1, 1, 8);
   float db = -100;
   for (int i = 0; i < places; i++) {
-    const int mhz = b.from + width * (2 * i + 1) / (2 * places);
+    const int mhz = tunable(b.from + width * (2 * i + 1) / (2 * places));
     if (!listen(mhz, RECEIVER_16_MSPS, 3, mean)) {
       test_running = -1;
       if (poll_inputs()) return;
@@ -611,71 +611,80 @@ int scan_tests(scan_test_t *out, int max) {
   return n;
 }
 
-// Steps from 1804 MHz, where the crystal's line was never seen, to 1860, where it always was, 1 MHz at a
-// time and both ways. At 40 MS/s the lines at 1800 and 1840 MHz are in reach all along. If the radio
-// follows, they move across by 1 MHz a step; the strongest narrow lines are printed too, which show where
-// a radio that does not follow has stopped. Then searches Telstra's 1805-1820 from as low as it works.
+// Two checks that do not trust the tuning (console key e). First 1 MHz steps from 1811 to 1830 MHz, both
+// ways, with long means at 40 MS/s: where the radio follows, the crystal's line at 1800 or 1840 MHz moves
+// across by 1 MHz a step. A first try with short means (2 January 2027) saw it from 1826 up, lost it in the
+// noise below that, and saw it once more at 1814. beside is the same measure 1 MHz to either side of
+// where the line should be, to show what noise gives. Then 4G cells in Telstra's 1805-1820, from three
+// tunings: one seen at the same frequency and in step from two of them is there, and the radio followed.
 void modes_edge() {
-  const int FROM = 1804, TO = 1860, PASSES = 6, SPAN = 40, CELL_ROUNDS = 40;
-  static uint8_t seen[TO - FROM + 1];
-  memset(seen, 0, sizeof seen);
+  const int FROM = 1811, TO = 1830, PASSES = 4, SPAN = 40, SNAPSHOTS = 40, CELL_ROUNDS = 1500;
   for (int pass = 0; pass < PASSES; pass++) {
     for (int step = 0; step <= TO - FROM; step++) {
       const int mhz = pass % 2 ? TO - step : FROM + step;
       set_progress("edge %d/%d %d MHz", pass + 1, PASSES, mhz);
-      if (!listen(mhz, RECEIVER_40_MSPS, 3, mean)) {
+      if (!listen(mhz, RECEIVER_40_MSPS, SNAPSHOTS, mean)) {
         if (poll_inputs()) return;
+        console_logf("EDGE %d pass %d: no capture", mhz, pass + 1);
         continue;
       }
-      float db[2];                            // 0 where the line is out of reach or under the middle's spike
+      float db[2], beside[2];
       for (int i = 0; i < 2; i++) {
         const int off = 1800 + 40 * i - mhz;
-        db[i] = abs(off) >= 2 && abs(off) <= 19 ? tunedLine(mean, off, SPAN) : 0;
+        const bool seen = abs(off) >= 3 && abs(off) <= 18;
+        db[i] = seen ? tunedLine(mean, off, SPAN) : 0;
+        beside[i] = seen ? std::max(tunedLine(mean, off - 1, SPAN), tunedLine(mean, off + 1, SPAN)) : 0;
       }
-      seen[mhz - FROM] += std::max(db[0], db[1]) >= TUNED_LINE_DB;
-      float top[2] = {}, at[2] = {};
-      for (int k = 0; k < 2; k++)
-        for (int q = -72; q <= 72; q++) {      // quarters of a MHz
-          const float off = q / 4.0f;
-          if (fabsf(off) < 1.5f || (k && fabsf(off - at[0]) < 1)) continue;
-          const float v = tunedLine(mean, off, SPAN);
-          if (v > top[k]) top[k] = v, at[k] = off;
-        }
-      console_logf("EDGE %d pass %d: 1800 %.1f dB, 1840 %.1f dB, top %+.2f MHz %.1f dB, %+.2f MHz %.1f dB", mhz, pass + 1, db[0], db[1],
-                   at[0], top[0], at[1], top[1]);
+      console_logf("EDGE %d pass %d: 1800 %.2f dB (beside %.2f), 1840 %.2f dB (beside %.2f)", mhz, pass + 1, db[0], beside[0], db[1], beside[1]);
     }
   }
-  // Three steps in a row, each in most passes: a line that stays where it is can match only one. At 1820
-  // both lines are on the very edge, so that step counts as the ones beside it do.
-  seen[1820 - FROM] = std::min(seen[1819 - FROM], seen[1821 - FROM]);
-  int lowest = FROM;
-  auto follows = [&](int mhz) { return seen[mhz - FROM] * 2 > PASSES; };
-  while (lowest < TO - 2 && !(follows(lowest) && follows(lowest + 1) && follows(lowest + 2))) lowest++;
-  console_logf("EDGE lowest %d MHz", lowest);
 
-  // Channel centres 1807.5 to 1817.5 MHz, as far as 16 MS/s reaches down from there.
-  const int mhz = std::max(lowest, 1813), first = std::max(1807500, mhz * 1000 - 7000);
-  if (first > 1817500) {
-    console_logf("EDGE no channel centre of 1805-1820 is in reach");
-    return;
-  }
-  if (!receiver_tune(mhz)) return;
+  static const int TUNINGS[] = {1815, 1817, 1819}, LIKELY[] = {1807500, 1810000, 1812400, 1812500, 1812600, 1815000, 1817500};
+  struct sight_t { int khz, id, hits; unsigned tunings; int64_t sync; };
+  static sight_t sights[32];
+  int nsights = 0, tried = 0;
   LteOptions options;
   options.stop = stop_cb;
+  options.eager = true;
   for (int round = 0; round < CELL_ROUNDS; round++) {
+    const int t = round / 10 % 3, mhz = TUNINGS[t];
     set_progress("edge cells %d/%d", round + 1, CELL_ROUNDS);
-    int64_t at;
+    if (!receiver_tune(mhz)) return;
     receiver_prepare();
+    int64_t at;
     const uint32_t *smp = grab(RECEIVER_16_MSPS, now_us() + 2000 + round * 833 % 5000, &at);
     if (poll_inputs()) return;
     if (!smp) continue;
-    for (int khz = first; khz <= 1817500; khz += 100) {
+    tried++;
+    const bool all = round % 30 == 9;         // now and then every centre, 100 kHz apart
+    const int count = all ? 101 : (int)(sizeof LIKELY / sizeof LIKELY[0]);
+    for (int c = 0; c < count; c++) {
+      const int khz = all ? 1807500 + c * 100 : LIKELY[c];
+      if (abs(khz - mhz * 1000) > 7000) continue;
       LteCell found[3];
       const int n = lteSearch(smp, khz * 1000.0f - mhz * 1e6f, ppm * 1e-3f * khz, 8000, found, options);
       if (poll_inputs()) return;
-      for (int i = 0; i < n; i++)
-        console_logf("EDGECELL %.1f %d snr=%.1f round %d, %lld us", khz / 1000.0f, found[i].id, found[i].snr, round + 1, (long long)(at + lroundf(found[i].at)) % 5000);
+      for (int i = 0; i < n; i++) {
+        const int64_t sync = at + lroundf(found[i].at);
+        int k = 0;
+        while (k < nsights && !(sights[k].khz == khz && sights[k].id == found[i].id && in_step(sights[k].sync, sync))) k++;
+        if (k == nsights) {
+          if (nsights == 32) {                // the one seen least
+            k = 0;
+            for (int j = 1; j < 32; j++)
+              if (sights[j].hits < sights[k].hits) k = j;
+          } else nsights++;
+          sights[k] = {khz, found[i].id, 0, 0, sync};
+        }
+        sights[k].hits++;
+        sights[k].tunings |= 1u << t;
+        sights[k].sync = sync;
+        if (sights[k].hits > 1)
+          console_logf("EDGECELL %.1f %d snr=%.1f from %d MHz, %d in step, tunings %u%u%u", khz / 1000.0f, found[i].id, found[i].snr, mhz, sights[k].hits,
+                       sights[k].tunings & 1, sights[k].tunings >> 1 & 1, sights[k].tunings >> 2 & 1);
+      }
     }
+    if (round % 100 == 99) console_logf("EDGE cells: %d of %d snapshots searched, %d sights", tried, round + 1, nsights);
   }
-  console_logf("EDGE done, tuned to %d MHz, centres %.1f to 1817.5", mhz, first / 1000.0f);
+  console_logf("EDGE done, %d snapshots searched", tried);
 }
