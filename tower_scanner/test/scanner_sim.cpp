@@ -75,11 +75,13 @@ bool buttons_init(void) { return true; }
 button_t buttons_poll(void) { return BUTTON_NONE; }
 int buttons_read_mv(void) { return 0; }
 static void page_done();
+static unsigned floor_mhz;                    // below this (and above 1700) the radio stays there
 int console_getc(void) {
   now_ += 3000;                               // stands for the time the finders take
   if (now_ < key_at || keys.empty()) return -1;
   page_done();
   const int k = keys[0];
+  if (k == 'e') floor_mhz = 1817;             // the last key but o, so the pages are not upset
   keys.erase(0, 1);
   return k;
 }
@@ -156,7 +158,7 @@ static void cell(std::vector<Z> &air, double rate, int id, double khz, double t0
 }
 
 void receiver_prepare(void) { now_ += 3000; }
-bool receiver_tune(unsigned mhz) { tuned = mhz; return true; }
+bool receiver_tune(unsigned mhz) { tuned = mhz > 1700 ? std::max(mhz, floor_mhz) : mhz; return true; }
 void receiver_gain_manual(unsigned) {}
 unsigned receiver_gain_max(void) { return 60; }
 const uint32_t *receiver_capture(unsigned n) {
@@ -208,7 +210,7 @@ const uint32_t *receiver_capture_at(unsigned n, receiver_rate_t r, int64_t when,
   std::vector<std::pair<double, double>> tones;
   if (tuned >= 1700) {
     const double line = round(lo / 40e6) * 40e6 * (1 + PPM * 1e-6);
-    if (fabs(line - lo) < reach) tones.push_back({line - lo, 4});
+    if (fabs(line - lo) < rate / 2 * 0.98) tones.push_back({line - lo, 4});
     auto band = [&](double from, double to, double rms) {
       for (double f = from * 1e6; f < to * 1e6; f += 90e3)
         if (fabs(f - lo) < reach) tones.push_back({f - lo, rms});
@@ -249,7 +251,7 @@ int display_text(int x, int y, const char *t, display_font_t f, uint16_t fg, uin
 // ---- the run ------------------------------------------------------------------------------------
 static void page_done() {
   // How long to stay on each page after this key, in seconds.
-  static const std::map<char, int> STAY = {{'1', 1}, {'5', 100}, {'6', 60}, {'7', 60}, {'8', 500}, {'o', 1}};
+  static const std::map<char, int> STAY = {{'1', 1}, {'5', 100}, {'6', 60}, {'7', 60}, {'8', 500}, {'e', 400}, {'o', 1}};
   ui_redraw();
   if (out_dir) {
     char path[300];
@@ -295,6 +297,8 @@ void esp_restart(void) {
     if (t[i].from == 1805) expect(t[i].tuned == TUNED_PROVEN && t[i].id == 46 && t[i].khz == 1812500, "1805-1820 proven by its cell");
     if (t[i].from == 2302) expect(t[i].done && t[i].tuned == TUNED_LIKELY && !t[i].cells, "2300 likely: the line moved");
   }
+  expect(heard("EDGE lowest 1817 MHz"), "the lowest frequency was found");
+  expect(heard("EDGECELL 1812.5 46 "), "and the 1812.5 MHz cell from there");
   expect(!clipped, "nothing fell off the screen");
   exit(0);
 }
@@ -302,7 +306,7 @@ void esp_restart(void) {
 int main(int argc, char **argv) {
   out_dir = argc > 1 ? argv[1] : nullptr;
   load();
-  keys = "56781o";
+  keys = "56781eo";
   key_at = 200000000;                         // the 4G pages first
   assert(scan_init());
   scan_run();

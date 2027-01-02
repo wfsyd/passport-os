@@ -13,9 +13,9 @@
 static const float TUNED_LINE_DB = 6;       // above its surroundings, in the mean of 120 or so transforms
 
 // How far a narrow line at offsetMhz from the tuned frequency stands above what is around it, in dB.
-// mean is the average power of each bin at 16 MS/s.
-inline float tunedLine(const float mean[SPECTRUM_BINS], float offsetMhz) {
-  const int at = (int)SPECTRUM_BINS / 2 + (int)lroundf(offsetMhz * SPECTRUM_BINS / 16);
+// mean is the average power of each bin at span MS/s.
+inline float tunedLine(const float mean[SPECTRUM_BINS], float offsetMhz, int span = 16) {
+  const int at = (int)SPECTRUM_BINS / 2 + (int)lroundf(offsetMhz * SPECTRUM_BINS / span);
   float beside[24], top = 0;
   int n = 0;
   for (int b = at - 15; b <= at + 15; b++) {

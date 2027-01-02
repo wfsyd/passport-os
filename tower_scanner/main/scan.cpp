@@ -68,7 +68,7 @@ towerlog_t tlog;
 bool tlog_ok;
 towerlog_rec_t logq[LOG_QUEUE];
 int logq_n;
-bool dump_request, city_request;
+bool dump_request, city_request, edge_request;
 int page_request = -1;                        // from the PC, shown as if UP had been pressed
 const int MAX_CELLS = 48;                     // confirmed and not; the screen shows SCAN_MAX_CELLS
 cell_t cells[MAX_CELLS];
@@ -102,7 +102,8 @@ const char *carrier_name(int c) { return CARRIER_NAMES[c]; }
 }  // namespace
 
 // Keys: the three buttons, or the console letters u, d and o (a PC at the USB port). Only the PC has
-// these: 1 to 8 go to that page, l prints the log, c moves to the next city's licence list.
+// these: 1 to 8 go to that page, l prints the log, c moves to the next city's licence list, e looks
+// for the lowest frequency the radio tunes to.
 bool poll_inputs() {
   if (pending != BUTTON_NONE) return true;
   static int64_t yielded;
@@ -119,6 +120,7 @@ bool poll_inputs() {
     else if (c == 'o' || c == 'O') b = BUTTON_OK;
     else if (c == 'l' || c == 'L') dump_request = true;      // run by scan_run, between captures
     else if (c == 'c' || c == 'C') city_request = true;
+    else if (c == 'e' || c == 'E') edge_request = true;
     else if (c >= '1' && c < '1' + PAGE_COUNT) {
       page_request = c - '1';
       b = BUTTON_UP;
@@ -741,6 +743,12 @@ void scan_run(void) {
   for (;;) {
     poll_inputs();
     if (dump_request) dump_log();
+    if (edge_request) {
+      edge_request = false;
+      modes_edge();
+      need_strength = true;
+      continue;
+    }
     if (city_request) {
       city_request = false;
       city = (city + 1) % PLACE_COUNT;

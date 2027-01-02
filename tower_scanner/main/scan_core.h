@@ -64,3 +64,4 @@ void modes_nr(bool fresh);
 void modes_starlink(bool fresh);
 void modes_phones(bool fresh);
 void modes_test(bool fresh);
+void modes_edge();           // console key e: the lowest frequency the radio tunes to, step by step

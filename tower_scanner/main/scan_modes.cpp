@@ -610,3 +610,72 @@ int scan_tests(scan_test_t *out, int max) {
   }
   return n;
 }
+
+// Steps from 1804 MHz, where the crystal's line was never seen, to 1860, where it always was, 1 MHz at a
+// time and both ways. At 40 MS/s the lines at 1800 and 1840 MHz are in reach all along. If the radio
+// follows, they move across by 1 MHz a step; the strongest narrow lines are printed too, which show where
+// a radio that does not follow has stopped. Then searches Telstra's 1805-1820 from as low as it works.
+void modes_edge() {
+  const int FROM = 1804, TO = 1860, PASSES = 6, SPAN = 40, CELL_ROUNDS = 40;
+  static uint8_t seen[TO - FROM + 1];
+  memset(seen, 0, sizeof seen);
+  for (int pass = 0; pass < PASSES; pass++) {
+    for (int step = 0; step <= TO - FROM; step++) {
+      const int mhz = pass % 2 ? TO - step : FROM + step;
+      set_progress("edge %d/%d %d MHz", pass + 1, PASSES, mhz);
+      if (!listen(mhz, RECEIVER_40_MSPS, 3, mean)) {
+        if (poll_inputs()) return;
+        continue;
+      }
+      float db[2];                            // 0 where the line is out of reach or under the middle's spike
+      for (int i = 0; i < 2; i++) {
+        const int off = 1800 + 40 * i - mhz;
+        db[i] = abs(off) >= 2 && abs(off) <= 19 ? tunedLine(mean, off, SPAN) : 0;
+      }
+      seen[mhz - FROM] += std::max(db[0], db[1]) >= TUNED_LINE_DB;
+      float top[2] = {}, at[2] = {};
+      for (int k = 0; k < 2; k++)
+        for (int q = -72; q <= 72; q++) {      // quarters of a MHz
+          const float off = q / 4.0f;
+          if (fabsf(off) < 1.5f || (k && fabsf(off - at[0]) < 1)) continue;
+          const float v = tunedLine(mean, off, SPAN);
+          if (v > top[k]) top[k] = v, at[k] = off;
+        }
+      console_logf("EDGE %d pass %d: 1800 %.1f dB, 1840 %.1f dB, top %+.2f MHz %.1f dB, %+.2f MHz %.1f dB", mhz, pass + 1, db[0], db[1],
+                   at[0], top[0], at[1], top[1]);
+    }
+  }
+  // Three steps in a row, each in most passes: a line that stays where it is can match only one. At 1820
+  // both lines are on the very edge, so that step counts as the ones beside it do.
+  seen[1820 - FROM] = std::min(seen[1819 - FROM], seen[1821 - FROM]);
+  int lowest = FROM;
+  auto follows = [&](int mhz) { return seen[mhz - FROM] * 2 > PASSES; };
+  while (lowest < TO - 2 && !(follows(lowest) && follows(lowest + 1) && follows(lowest + 2))) lowest++;
+  console_logf("EDGE lowest %d MHz", lowest);
+
+  // Channel centres 1807.5 to 1817.5 MHz, as far as 16 MS/s reaches down from there.
+  const int mhz = std::max(lowest, 1813), first = std::max(1807500, mhz * 1000 - 7000);
+  if (first > 1817500) {
+    console_logf("EDGE no channel centre of 1805-1820 is in reach");
+    return;
+  }
+  if (!receiver_tune(mhz)) return;
+  LteOptions options;
+  options.stop = stop_cb;
+  for (int round = 0; round < CELL_ROUNDS; round++) {
+    set_progress("edge cells %d/%d", round + 1, CELL_ROUNDS);
+    int64_t at;
+    receiver_prepare();
+    const uint32_t *smp = grab(RECEIVER_16_MSPS, now_us() + 2000 + round * 833 % 5000, &at);
+    if (poll_inputs()) return;
+    if (!smp) continue;
+    for (int khz = first; khz <= 1817500; khz += 100) {
+      LteCell found[3];
+      const int n = lteSearch(smp, khz * 1000.0f - mhz * 1e6f, ppm * 1e-3f * khz, 8000, found, options);
+      if (poll_inputs()) return;
+      for (int i = 0; i < n; i++)
+        console_logf("EDGECELL %.1f %d snr=%.1f round %d, %lld us", khz / 1000.0f, found[i].id, found[i].snr, round + 1, (long long)(at + lroundf(found[i].at)) % 5000);
+    }
+  }
+  console_logf("EDGE done, tuned to %d MHz, centres %.1f to 1817.5", mhz, first / 1000.0f);
+}
