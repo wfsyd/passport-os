@@ -22,9 +22,9 @@ any reset (crash, power cut, OK button, 60 minutes without a key) boots passport
 The scanner never writes, initialises or erases NVS, SPIFFS or any partition except `otadata` and
 `towerlog`.
 
-**Status:** builds with ESP-IDF v6.2 and the host tests pass. An earlier version, with pages 2 and 3 only, ran on a
-Passport on 1 January 2027 (see "Device results"). Pages 1 and 4 to 8 have run only on a computer, in `test/scanner_sim.cpp`.
-Treat every device behaviour below as unverified until it has been seen on the badge.
+**Status:** builds with ESP-IDF v6.2 and the host tests pass. All eight pages
+have run on a Passport (see "Device results"). 5G has found nothing there yet, and the phones page has not been
+compared with a known phone.
 
 ## Licences and credits
 
@@ -238,6 +238,27 @@ synthetic tones and synthetic cell levels (`test/busy_test.cpp`), not on a tower
   present rule, 14 minutes, mostly on battery, confirmed cell 71 (105 hits), 124 (58), 46 (1857.5 MHz,
   29), 398 and 335 (both 2155.0 MHz, 6 and 4). Cell 374 did not come back. Busy read 48 to 80% on
   2165.0 MHz, the only block above its 9 dB limit.
+
+## Device results, all pages (2 January 2027, same place)
+
+Build 19f5f2b, 53 minutes, no crash and no failed allocation. Lowest free heap 47 KB.
+
+- **4G cells:** width and antennas read on the first try for 140 (2155.0 MHz, 10 MHz, 4), 124 (2165.0, 10 MHz, 2) and
+  71 (2659.8, 20 MHz, 4); cell 46 (1857.5, 15 MHz, 2) took 17 tries.
+- **Networks:** 140 and 71 are 505-01, tower 528607; 124 is 505-03, tower 21612. 0.4 to 0.6 s a try. Cell 46 was half read.
+- **5G:** nothing in one pass of 12 blocks. 0.7 to 1.1 s a look.
+- **Starlink:** five cells of 505-11 at 2622.5 and 2627.5 MHz in two minutes, with Doppler shifts that change.
+- **Phones:** a snapshot takes 1.0 ms. Not compared with a known phone.
+- **Test of every frequency** (219 visits). The crystal's line moved as it should in 160 of 162 tries on the blocks from 1834 to
+  2686 MHz and their checks, at 5 to 17 dB. It was never there (1.3 dB at most) in 99 tries at 764-766, 794-796, 874-876,
+  954-956, 1804-1806 (55 tries) and 3604-3606 MHz, so the radio most likely does not tune there.
+  - The limit at the low end is between 1806 and 1834 MHz, and was not narrowed down. 1805-1820 MHz is
+    judged from 1804 and 1806 only.
+  - 2302-2400 MHz tunes, and was the strongest block (up to 13.7 dB), but no 4G cell was found. Wi-Fi next
+    to its top end may be part of that level.
+  - No cell was proven on this page, not even those that page 1 found minutes before: it gives each channel
+    far less time. "0 cells" there is not proof that none exists.
+- The gain only ever goes down after an overload (55 to 39 in this run) and is not raised again.
 
 ## Risks to check on the device
 
